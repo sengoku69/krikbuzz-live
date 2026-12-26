@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# Generated code
+apps/server/src/generated/
+
+# Environment (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Local tooling / isolated dev database
+.local/
+.pgdata/
+
+# Local AI assistant settings (personal, not shared)
+.claude/settings.local.json
+
+# Tests & coverage
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# Local QA artifacts (screenshots, traces)
+artifacts/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editors & OS
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db

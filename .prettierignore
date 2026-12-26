@@ -1,0 +1,14 @@
+node_modules
+dist
+build
+.next
+out
+coverage
+playwright-report
+test-results
+blob-report
+package-lock.json
+.local
+apps/server/src/generated
+apps/web/next-env.d.ts
+*.tsbuildinfo

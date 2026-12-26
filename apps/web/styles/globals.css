@@ -1,0 +1,144 @@
+@import 'tailwindcss';
+
+/* ── Krikbuzz Live design tokens ─────────────────────────────────────────────
+   Locked product palette. Do not introduce competing brand colours. */
+@theme inline {
+  --color-background: var(--background);
+  --color-surface-secondary: var(--surface-secondary);
+  --color-surface: var(--surface);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-border: var(--border);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-live: var(--live);
+  --color-info: var(--info);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-destructive: var(--destructive);
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+
+  --shadow-card: 0 1px 0 0 rgb(255 255 255 / 0.03) inset, 0 12px 32px -18px rgb(0 0 0 / 0.8);
+  --shadow-elevated: 0 1px 0 0 rgb(255 255 255 / 0.04) inset, 0 24px 48px -24px rgb(0 0 0 / 0.9);
+}
+
+:root {
+  --background: #080d18;
+  --surface-secondary: #0d1422;
+  --surface: #111b2b;
+  --surface-elevated: #162236;
+  --border: #25334a;
+  --foreground: #f5f7fa;
+  --muted: #94a3b8;
+  --muted-foreground: #94a3b8;
+  --accent: #b9f36b;
+  --accent-foreground: #0a1206;
+  --live: #ff4757;
+  --info: #54b8e8;
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --destructive: #ff4757;
+
+  --ring: #b9f36b;
+  color-scheme: dark;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-feature-settings:
+    'rlig' 1,
+    'calt' 1;
+  min-height: 100dvh;
+  overflow-x: hidden;
+  background-image:
+    radial-gradient(1200px 600px at 85% -10%, rgb(185 243 107 / 0.06), transparent 60%),
+    radial-gradient(900px 500px at -10% 0%, rgb(84 184 232 / 0.06), transparent 55%);
+  background-attachment: fixed;
+}
+
+::selection {
+  background: rgb(185 243 107 / 0.25);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Tabular numerals for scoreboards and stats. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+/* Thin, unobtrusive scrollbars inside panels. */
+.scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+@keyframes pulse-live {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgb(255 71 87 / 0.55);
+  }
+  50% {
+    opacity: 0.85;
+    box-shadow: 0 0 0 6px rgb(255 71 87 / 0);
+  }
+}
+
+.animate-live-dot {
+  animation: pulse-live 1.8s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.05), transparent);
+  animation: shimmer 1.6s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
