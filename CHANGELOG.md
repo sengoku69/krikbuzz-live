@@ -3,7 +3,7 @@
 All notable changes to Krikbuzz Live. The project follows a phase-based
 release history; versions are tagged as `v1.<phase>.0` when released.
 
-## [Unreleased] — Phase 7: production readiness, observability and bonus features
+## [v1.0.0] — 2026-12-27 — Phases 1–7 (first public release)
 
 ### Added — production infrastructure and CI/CD
 
@@ -106,6 +106,9 @@ release history; versions are tagged as `v1.<phase>.0` when released.
   sub-routers (e.g. `/api/auth/me` instead of `/me`).
 - Profile page long email values no longer cause horizontal overflow on mobile.
 - Pre-existing lint warning in `apps/web/e2e/phase5.spec.ts` resolved.
+- Release preparation: `docs/GIT_WORKFLOW.md`, `.gitleaks.toml` (allowlists only
+  the deterministic test/CI placeholder JWT secrets), CI e2e runs with one
+  worker and captures the Next.js server PID correctly, Gitleaks history scan clean.
 
 ## [fa29dd2] — Phases 4–6
 

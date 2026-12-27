@@ -253,4 +253,5 @@ the same build commands and processes were verified natively. See
 - [docs/SECURITY.md](docs/SECURITY.md) — security review and findings
 - [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) — backups, restore procedures, restart order, recovery drill results
 - [docs/FINAL_EVALUATION.md](docs/FINAL_EVALUATION.md) — assignment compliance matrix with evidence and limitations
+- [docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md) — branching, tags, releases and secret hygiene
 - [CHANGELOG.md](CHANGELOG.md) — release notes
