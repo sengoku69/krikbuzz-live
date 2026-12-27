@@ -31,6 +31,11 @@ RUN npm ci
 # ── build: compile everything the runtime needs ──────────────────────────────
 FROM deps AS build
 ENV NODE_ENV=development
+# Build-time ONLY placeholder so `prisma generate` can load prisma.config.ts
+# (which reads DATABASE_URL) without a database. It is never used to connect,
+# exists only in this build stage and is NOT copied into the runner image —
+# the runtime requires a real DATABASE_URL at container start.
+ENV DATABASE_URL="postgresql://build:build@localhost:5432/krikbuzz_build?schema=public"
 COPY . .
 # Prisma client output is gitignored (apps/server/src/generated) — generate it.
 RUN npx prisma generate
