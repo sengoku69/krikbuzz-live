@@ -11,6 +11,7 @@ import type {
 import { LAST_SIX_LIMIT } from '@krikbuzz/shared';
 import type { Ball, Innings, Match, Player, Team } from '../../generated/prisma/client.js';
 import { toBallEvent } from '../simulator/delivery.service.js';
+import type { SimulatorControlState } from '../simulator/simulator.control.js';
 import { simulatorStateForMatch } from '../simulator/simulator.state.js';
 
 type TeamLike = Pick<Team, 'id' | 'name' | 'shortName' | 'primaryColor'>;
@@ -128,12 +129,15 @@ export interface MatchViewInput {
   /** Balls of the current cycle (ascending order). */
   currentCycleBalls: Ball[];
   playersById: Map<string, Player>;
+  /** Shared simulator control row (for API instances without a local worker). */
+  simulatorControl?: SimulatorControlState | null;
 }
 
 export function toMatchSummary({
   match,
   currentCycleBalls,
   playersById,
+  simulatorControl,
 }: MatchViewInput): MatchSummary {
   const currentInnings = match.innings.find(
     (i) => i.inningsNumber === match.currentInnings && i.cycleNumber === match.cycleNumber,
@@ -198,6 +202,6 @@ export function toMatchSummary({
     },
     bowler: bowlerFigures(bowler, currentInningsBalls),
     recentBalls,
-    simulator: simulatorStateForMatch(match),
+    simulator: simulatorStateForMatch(match, simulatorControl),
   };
 }

@@ -2,8 +2,9 @@ import { Router } from 'express';
 import { ballsQuerySchema, simulateSchema, type SimulateAction } from '@krikbuzz/shared';
 import { asyncHandler, parseOrThrow } from '../../utils/http.js';
 import { requireRole } from '../../middleware/auth.js';
+import { getPrisma } from '../../lib/prisma.js';
 import { getSimulatorService } from '../simulator/simulator.registry.js';
-import { ServiceUnavailableError } from '../../utils/errors.js';
+import { executeRemoteSimulatorAction } from '../simulator/simulator.remote.js';
 import { listBalls } from './balls.service.js';
 
 /** Mounted at /api/matches (before the public match routes). */
@@ -35,10 +36,12 @@ liveMatchRouter.post(
   asyncHandler(async (req, res) => {
     const { action } = parseOrThrow(simulateSchema, req.body);
     const simulator = getSimulatorService();
-    if (!simulator) {
-      throw new ServiceUnavailableError('Simulator is not available in this process');
-    }
-    const result = await simulator.execute(String(req.params.id), action as SimulateAction);
+    const matchId = String(req.params.id);
+    // In the split production topology the simulator runs in the dedicated
+    // worker process; fall back to the shared PostgreSQL control row.
+    const result = simulator
+      ? await simulator.execute(matchId, action as SimulateAction)
+      : await executeRemoteSimulatorAction(getPrisma(), matchId, action as SimulateAction);
     res.json(result);
   }),
 );

@@ -3,6 +3,38 @@
 All notable changes to Krikbuzz Live. The project follows a phase-based
 release history; versions are tagged as `v1.<phase>.0` when released.
 
+## [Unreleased] — production split-role deployment fixes
+
+### Fixed
+
+- **Web `/api/*` proxy now resolves `BACKEND_URL` at runtime**
+  (`apps/web/app/api/[...path]/route.ts`) instead of baking the Docker Compose
+  hostname `http://api:4000` into the Next.js build. One web image now works on
+  any platform/private network; cookies and POST bodies are forwarded.
+- **Standalone worker publishes realtime events to Redis**: `worker.js` now
+  wires `RedisBallEventBus` (publisher-only) + `onBallCommitted` +
+  `setRealtimeEventSink`, so balls, AI commentary and innings summaries produced
+  in the dedicated worker reach API WebSocket clients immediately (previously
+  only the 5 s PostgreSQL reconciliation loop delivered balls, and commentary /
+  summary events were never published).
+- **ADMIN simulator controls work across processes**: added the
+  `SimulatorState` control row (migration
+  `20261227060000_simulator_state_control`) with pause flag, atomic step
+  requests and worker heartbeat. API instances without a local simulator route
+  pause/step/resume through the row; readiness, admin overview, match payloads
+  and metrics report the remote worker via its heartbeat.
+- **Gemini default model** updated from the shut-down `gemini-2.0-flash` to
+  `gemini-2.5-flash-lite`.
+
+### Added
+
+- Split-topology integration test (`tests/integration/split-topology.integration.test.ts`):
+  standalone worker + API-only server, verifying live Redis fan-out and remote
+  pause/step/resume.
+- `docs/PRODUCTION_RUNBOOK.md`, `.env.production.example` and the manual,
+  protected `.github/workflows/deploy-railway.yml` workflow (immutable SHA
+  images, Railway pre-deploy migration, health verification, rollback by SHA).
+
 ## [v1.0.0] — 2026-12-27 — Phases 1–7 (first public release)
 
 ### Added — production infrastructure and CI/CD

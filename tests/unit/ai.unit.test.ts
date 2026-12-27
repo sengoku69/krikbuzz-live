@@ -313,7 +313,7 @@ describe('AI provider configuration', () => {
     expect(createAIProvider(env({ AI_PROVIDER: 'gemini' }))).toBeNull();
     const gemini = createAIProvider(env({ AI_PROVIDER: 'gemini', AI_API_KEY: 'key' }));
     expect(gemini?.name).toBe('gemini');
-    expect(gemini?.model).toBe('gemini-2.0-flash');
+    expect(gemini?.model).toBe('gemini-2.5-flash-lite');
     const groq = createAIProvider(
       env({ AI_PROVIDER: 'groq', AI_API_KEY: 'key', AI_MODEL: 'custom' }),
     );

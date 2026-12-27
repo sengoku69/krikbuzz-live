@@ -1,0 +1,173 @@
+name: Deploy to Railway (manual, protected)
+
+# Manual production deployment of immutable, SHA-tagged GHCR images to Railway.
+#
+# Nothing here runs automatically. The `production` GitHub Environment must be
+# configured with required reviewers (Settings → Environments → production) and
+# the secrets/variables listed in docs/PRODUCTION_RUNBOOK.md:
+#   secrets:   RAILWAY_API_TOKEN (account-scoped token; see Railway Account Settings → Tokens)
+#   variables: RAILWAY_PROJECT_ID, RAILWAY_ENVIRONMENT_ID,
+#              RAILWAY_SERVICE_API_ID, RAILWAY_SERVICE_WORKER_ID,
+#              RAILWAY_SERVICE_WEB_ID, RAILWAY_API_URL, PRODUCTION_URL
+#
+# Database migrations run through the API service's Railway Pre-Deploy Command
+# (`node node_modules/prisma/build/index.js migrate deploy`), which executes
+# inside Railway's private network with DATABASE_URL before the new API
+# deployment becomes active. If the migration fails, the API deployment fails
+# and this workflow stops before touching the worker or web services.
+#
+# Rollback: re-run this workflow with the previous verified `sha` input.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA whose GHCR images should be deployed (defaults to main HEAD)
+        required: false
+        type: string
+      skip_web:
+        description: Skip deploying the web service
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    name: Deploy immutable images and verify (production)
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}
+    steps:
+      - name: Resolve target commit and verify configuration
+        id: cfg
+        env:
+          INPUT_SHA: ${{ inputs.sha }}
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          ENVIRONMENT_ID: ${{ vars.RAILWAY_ENVIRONMENT_ID }}
+          API_SERVICE: ${{ vars.RAILWAY_SERVICE_API_ID }}
+          WORKER_SERVICE: ${{ vars.RAILWAY_SERVICE_WORKER_ID }}
+          WEB_SERVICE: ${{ vars.RAILWAY_SERVICE_WEB_ID }}
+          API_URL: ${{ vars.RAILWAY_API_URL }}
+          WEB_URL: ${{ vars.PRODUCTION_URL }}
+        run: |
+          set -euo pipefail
+          sha="${INPUT_SHA:-}"
+          if [ -z "$sha" ]; then
+            sha="$(git ls-remote "https://github.com/${{ github.repository }}.git" refs/heads/main | cut -f1)"
+          fi
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::sha must be a full 40-character commit SHA"; exit 1
+          fi
+          for v in RAILWAY_API_TOKEN PROJECT_ID ENVIRONMENT_ID API_SERVICE WORKER_SERVICE WEB_SERVICE API_URL WEB_URL; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::Missing production environment value: $v (see docs/PRODUCTION_RUNBOOK.md)"; exit 1
+            fi
+          done
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Deploying commit $sha"
+
+      - name: Verify immutable GHCR images exist and are pullable
+        env:
+          SHA: ${{ steps.cfg.outputs.sha }}
+        run: |
+          set -euo pipefail
+          owner="${{ github.repository_owner }}"
+          for repo in krikbuzz-live-api krikbuzz-live-web; do
+            token=$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:$owner/$repo:pull" | jq -r .token)
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json' \
+              "https://ghcr.io/v2/$owner/$repo/manifests/sha-$SHA")
+            echo "$owner/$repo:sha-$SHA -> HTTP $code"
+            if [ "$code" != "200" ]; then echo "::error::Image $repo:sha-$SHA not found in GHCR"; exit 1; fi
+          done
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Deploy API (runs Pre-Deploy migration)
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_ENVIRONMENT_ID: ${{ vars.RAILWAY_ENVIRONMENT_ID }}
+          API_SERVICE: ${{ vars.RAILWAY_SERVICE_API_ID }}
+          SHA: ${{ steps.cfg.outputs.sha }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${{ github.repository_owner }}/krikbuzz-live-api:sha-$SHA"
+          railway service source connect --image "$IMAGE" --service "$API_SERVICE"
+          railway redeploy --service "$API_SERVICE" --yes
+
+      - name: Verify API health and readiness
+        env:
+          API_URL: ${{ vars.RAILWAY_API_URL }}
+        run: |
+          set -euo pipefail
+          API_URL="${API_URL%/}"
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS -m 10 "$API_URL/api/health" >/tmp/health.json 2>/dev/null; then ok=1; break; fi
+            sleep 10
+          done
+          if [ "$ok" != "1" ]; then echo "::error::API did not become healthy at $API_URL/api/health"; exit 1; fi
+          jq -e '.status == "ok"' /tmp/health.json >/dev/null
+          curl -fsS -m 10 "$API_URL/api/health/ready" >/tmp/ready.json
+          jq -e '.checks.database == "ok" and .checks.redisPublisher == "ok" and .checks.redisSubscriber == "ok"' /tmp/ready.json >/dev/null
+          echo "API healthy: $(cat /tmp/ready.json)"
+
+      - name: Deploy worker and verify simulator leadership
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_ENVIRONMENT_ID: ${{ vars.RAILWAY_ENVIRONMENT_ID }}
+          WORKER_SERVICE: ${{ vars.RAILWAY_SERVICE_WORKER_ID }}
+          API_URL: ${{ vars.RAILWAY_API_URL }}
+          SHA: ${{ steps.cfg.outputs.sha }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${{ github.repository_owner }}/krikbuzz-live-api:sha-$SHA"
+          railway service source connect --image "$IMAGE" --service "$WORKER_SERVICE"
+          railway redeploy --service "$WORKER_SERVICE" --yes
+          API_URL="${API_URL%/}"
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS -m 10 "$API_URL/api/health/ready" >/tmp/ready.json 2>/dev/null \
+              && jq -e '.checks.simulator == "ok"' /tmp/ready.json >/dev/null; then ok=1; break; fi
+            sleep 10
+          done
+          if [ "$ok" != "1" ]; then echo "::error::Worker/simulator not healthy (checks.simulator != ok)"; cat /tmp/ready.json || true; exit 1; fi
+          echo "Worker healthy and simulator leader active."
+
+      - name: Deploy web (SHA-pinned image) and verify proxy
+        if: ${{ !inputs.skip_web }}
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_ENVIRONMENT_ID: ${{ vars.RAILWAY_ENVIRONMENT_ID }}
+          WEB_SERVICE: ${{ vars.RAILWAY_SERVICE_WEB_ID }}
+          WEB_URL: ${{ vars.PRODUCTION_URL }}
+          SHA: ${{ steps.cfg.outputs.sha }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${{ github.repository_owner }}/krikbuzz-live-web:sha-$SHA"
+          railway service source connect --image "$IMAGE" --service "$WEB_SERVICE"
+          railway redeploy --service "$WEB_SERVICE" --yes
+          WEB_URL="${WEB_URL%/}"
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS -m 10 "$WEB_URL/api/health" >/tmp/web-health.json 2>/dev/null; then ok=1; break; fi
+            sleep 10
+          done
+          if [ "$ok" != "1" ]; then echo "::error::Web proxy not healthy at $WEB_URL/api/health"; exit 1; fi
+          jq -e '.status == "ok"' /tmp/web-health.json >/dev/null
+          curl -fsS -m 10 -o /dev/null "$WEB_URL/"
+          echo "Web healthy and /api/* proxy reachable."

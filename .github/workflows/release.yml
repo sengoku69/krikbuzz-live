@@ -116,7 +116,6 @@ jobs:
           file: Dockerfile.web
           push: true
           build-args: |
-            BACKEND_URL=http://api:4000
             NEXT_PUBLIC_WS_URL=${{ vars.NEXT_PUBLIC_WS_URL || '' }}
             NEXT_PUBLIC_SITE_URL=${{ vars.NEXT_PUBLIC_SITE_URL || '' }}
           tags: |

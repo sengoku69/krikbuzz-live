@@ -8,6 +8,14 @@ import { ensureDemoData } from './demo-data.js';
 import { generateDelivery, mulberry32, randomSeed } from './generator.js';
 import { processDelivery, startMatchIfNeeded } from './delivery.service.js';
 import {
+  DEFAULT_SIMULATOR_CONTROL,
+  clearSimulatorHeartbeat,
+  readSimulatorControl,
+  recordSimulatorHeartbeat,
+  setSimulatorPaused,
+  type SimulatorControlState,
+} from './simulator.control.js';
+import {
   getSimulatorRuntime,
   resetSimulatorRuntime,
   simulatorStateForMatch,
@@ -40,10 +48,18 @@ export class SimulatorService {
   private timer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   private lockWatchTimer: NodeJS.Timeout | null = null;
+  private controlTimer: NodeJS.Timeout | null = null;
+  private controlBusy = false;
+  private lastStepRequests = 0;
+  private lastHeartbeatAt = 0;
   /** Tail of the delivery pipeline: serialises auto deliveries and manual steps. */
   private pipeline: Promise<unknown> = Promise.resolve();
   private stopped = true;
   private starting: Promise<void> | null = null;
+
+  /** How often the leader mirrors the shared control row (pause / step / heartbeat). */
+  private readonly controlPollMs = 500;
+  private readonly heartbeatEveryMs = 5000;
 
   constructor(options: SimulatorServiceOptions) {
     this.prisma = options.prisma;
@@ -83,6 +99,15 @@ export class SimulatorService {
       return;
     }
 
+    await this.becomeLeader();
+  }
+
+  /**
+   * Runs once this process owns the advisory lock: prepares demo data,
+   * mirrors the persisted pause flag, starts the control loop and schedules
+   * automatic deliveries when not paused.
+   */
+  private async becomeLeader(): Promise<void> {
     try {
       await ensureDemoData(this.prisma);
       // Create the first cycle/innings before the first delivery so fans can
@@ -92,12 +117,94 @@ export class SimulatorService {
       log.error({ err: (err as Error).message }, 'Failed to prepare demo match data');
     }
 
-    updateSimulatorRuntime({ running: true });
+    let control: SimulatorControlState = { ...DEFAULT_SIMULATOR_CONTROL };
+    try {
+      control = await readSimulatorControl(this.prisma);
+    } catch (err) {
+      log.warn({ err: (err as Error).message }, 'Failed to read simulator control state');
+    }
+    this.lastStepRequests = control.stepRequests;
+    this.lastHeartbeatAt = 0;
+    updateSimulatorRuntime({
+      running: true,
+      paused: control.paused,
+      intervalMs: this.intervalMs,
+    });
+    await this.writeHeartbeat();
+    this.startControlLoop();
     log.info(
-      { intervalMs: this.intervalMs, matchId: DEMO_MATCH_ID },
+      { intervalMs: this.intervalMs, matchId: DEMO_MATCH_ID, paused: control.paused },
       'Simulator worker started — demo match will produce a delivery every interval',
     );
-    this.scheduleNext(this.intervalMs);
+    if (!control.paused) this.scheduleNext(this.intervalMs);
+  }
+
+  /** Polls the shared control row so admin actions from any API instance take effect. */
+  private startControlLoop(): void {
+    if (this.controlTimer || this.stopped) return;
+    this.controlTimer = setInterval(() => {
+      void this.pollControl();
+    }, this.controlPollMs);
+    this.controlTimer.unref?.();
+  }
+
+  private async writeHeartbeat(): Promise<void> {
+    this.lastHeartbeatAt = Date.now();
+    try {
+      await recordSimulatorHeartbeat(this.prisma, this.intervalMs);
+    } catch (err) {
+      log.warn({ err: (err as Error).message }, 'Failed to write simulator heartbeat');
+    }
+  }
+
+  private async pollControl(): Promise<void> {
+    if (this.stopped || this.controlBusy) return;
+    this.controlBusy = true;
+    try {
+      const control = await readSimulatorControl(this.prisma);
+      const runtime = getSimulatorRuntime();
+
+      if (control.paused !== runtime.paused) {
+        updateSimulatorRuntime({ paused: control.paused });
+        if (control.paused) {
+          this.clearTimers();
+          log.info('Simulator paused via shared control state');
+        } else if (!this.timer && !this.retryTimer) {
+          this.scheduleNext(this.intervalMs);
+          log.info('Simulator resumed via shared control state');
+        }
+      }
+
+      const pendingSteps = Math.max(0, control.stepRequests - this.lastStepRequests);
+      if (pendingSteps > 0) {
+        this.lastStepRequests = control.stepRequests;
+        this.clearTimers();
+        // Bounded so a runaway counter can never stall the worker in a loop.
+        for (let i = 0; i < Math.min(pendingSteps, 10); i += 1) {
+          try {
+            const ball = await this.enqueue(() => this.processOne());
+            updateSimulatorRuntime({
+              lastBallAt: ball.createdAt,
+              lastSequence: ball.sequence,
+            });
+          } catch (err) {
+            log.error({ err: (err as Error).message }, 'Requested manual simulator step failed');
+            break;
+          }
+        }
+        if (!this.stopped && !getSimulatorRuntime().paused) {
+          this.scheduleNext(this.intervalMs);
+        }
+      }
+
+      if (Date.now() - this.lastHeartbeatAt >= this.heartbeatEveryMs) {
+        await this.writeHeartbeat();
+      }
+    } catch (err) {
+      log.warn({ err: (err as Error).message }, 'Simulator control poll failed');
+    } finally {
+      this.controlBusy = false;
+    }
   }
 
   private scheduleLockWatch(): void {
@@ -109,17 +216,11 @@ export class SimulatorService {
           if (await this.lock.acquire()) {
             if (this.lockWatchTimer) clearInterval(this.lockWatchTimer);
             this.lockWatchTimer = null;
-            try {
-              await ensureDemoData(this.prisma);
-            } catch (err) {
-              log.error({ err: (err as Error).message }, 'Failed to prepare demo match data');
-            }
-            updateSimulatorRuntime({ running: true });
             log.info(
               { intervalMs: this.intervalMs },
               'Simulator worker took over after previous owner stopped',
             );
-            this.scheduleNext(this.intervalMs);
+            await this.becomeLeader();
           }
         })();
       },
@@ -231,10 +332,15 @@ export class SimulatorService {
     return ball;
   }
 
-  /** Pauses automatic delivery. */
-  pause(): void {
+  /** Pauses automatic delivery (in-process) and persists the shared pause flag. */
+  async pause(): Promise<void> {
     const runtime = getSimulatorRuntime();
     if (runtime.paused) return;
+    try {
+      await setSimulatorPaused(this.prisma, true);
+    } catch (err) {
+      log.warn({ err: (err as Error).message }, 'Failed to persist simulator pause');
+    }
     updateSimulatorRuntime({ paused: true });
     this.clearTimers();
     log.info('Simulator paused by admin');
@@ -245,6 +351,11 @@ export class SimulatorService {
     const runtime = getSimulatorRuntime();
     if (this.stopped) throw new BadRequestError('Simulator worker is not running');
     if (!runtime.paused) return null;
+    try {
+      await setSimulatorPaused(this.prisma, false);
+    } catch (err) {
+      log.warn({ err: (err as Error).message }, 'Failed to persist simulator resume');
+    }
     updateSimulatorRuntime({ paused: false });
     log.info('Simulator resumed by admin');
     // Deliver one ball immediately so the resume is observable, then continue
@@ -258,10 +369,16 @@ export class SimulatorService {
       select: { sequence: true, lastBallAt: true },
     });
     if (!match) throw new NotFoundError(`Match "${matchId}" not found`);
+    let control: SimulatorControlState | null = null;
+    try {
+      control = await readSimulatorControl(this.prisma);
+    } catch {
+      // status must still answer from in-process runtime
+    }
     return {
       matchId,
       action: 'status',
-      simulator: simulatorStateForMatch(match),
+      simulator: simulatorStateForMatch(match, control),
       ball: null,
     };
   }
@@ -279,7 +396,7 @@ export class SimulatorService {
     }
     if (action === 'status') return this.status(matchId);
     if (action === 'pause') {
-      this.pause();
+      await this.pause();
       return this.status(matchId);
     }
     if (action === 'resume') {
@@ -298,6 +415,10 @@ export class SimulatorService {
     if (this.stopped) return;
     this.stopped = true;
     this.clearTimers();
+    if (this.controlTimer) {
+      clearInterval(this.controlTimer);
+      this.controlTimer = null;
+    }
     if (this.lockWatchTimer) {
       clearInterval(this.lockWatchTimer);
       this.lockWatchTimer = null;
@@ -308,6 +429,7 @@ export class SimulatorService {
       // Pipeline errors are already logged.
     }
     await this.lock.release();
+    await clearSimulatorHeartbeat(this.prisma);
     updateSimulatorRuntime({ running: false });
     resetSimulatorRuntime();
     log.info('Simulator worker stopped');

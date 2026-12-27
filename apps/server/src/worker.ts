@@ -7,6 +7,10 @@ import { configureAI } from './modules/ai/ai.registry.js';
 import { configurePush } from './modules/notifications/notifications.config.js';
 import { createSimulatorService } from './modules/simulator/simulator.service.js';
 import { startBackgroundWorkers, type BackgroundWorkers } from './workers.js';
+import { RedisBallEventBus } from './websocket/websocket.publisher.js';
+import { onBallCommitted } from './websocket/ball-events.notifier.js';
+import { setRealtimeEventSink } from './websocket/realtime-events.notifier.js';
+import { ballEvent } from './websocket/websocket.protocol.js';
 
 /**
  * Standalone background-worker process (`npm run start:worker`).
@@ -28,6 +32,24 @@ async function main(): Promise<void> {
   const logger = getLogger();
   configureAI(env);
   configurePush(env);
+
+  // Publish committed balls and worker-generated commentary/summary events to
+  // Redis so API instances can fan them out to connected WebSocket clients.
+  // The worker is publisher-only: it never subscribes to the bus itself.
+  const bus = new RedisBallEventBus({
+    url: env.REDIS_URL || 'redis://localhost:6379',
+    publisherOnly: true,
+  });
+  await bus.start();
+  if (!env.REDIS_URL) {
+    logger.warn('REDIS_URL is not set — using default redis://localhost:6379');
+  }
+  const unsubscribe = onBallCommitted((ball) => {
+    void bus.publish(ball.matchId, ballEvent(ball));
+  });
+  setRealtimeEventSink((matchId, event) => {
+    void bus.publish(matchId, event);
+  });
 
   const prisma = getPrisma();
   const workers: BackgroundWorkers = startBackgroundWorkers(prisma, env);
@@ -68,13 +90,20 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Worker shutting down');
     workers.stop();
+    unsubscribe();
+    setRealtimeEventSink(null);
     const stopSimulator = simulator
       ? simulator
           .stop()
           .catch((err) => logger.warn({ err: (err as Error).message }, 'Simulator stop failed'))
       : Promise.resolve();
-    void stopSimulator
-      .then(() => closeRedisCommands().catch(() => undefined))
+    void Promise.all([
+      stopSimulator,
+      bus
+        .close()
+        .catch((err) => logger.warn({ err: (err as Error).message }, 'Redis close failed')),
+      closeRedisCommands().catch(() => undefined),
+    ])
       .then(() => disconnectPrisma().catch(() => undefined))
       .finally(() => {
         healthServer.close(() => process.exit(0));

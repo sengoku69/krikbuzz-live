@@ -26,6 +26,8 @@ export interface RedisBusOptions {
   url: string;
   /** Injectable for tests (fake clients). */
   createClientFn?: typeof createClient;
+  /** Worker processes only publish; skip the subscriber connection entirely. */
+  publisherOnly?: boolean;
 }
 
 type Listener = (matchId: string, event: RealtimeEvent) => void;
@@ -53,6 +55,7 @@ function channelToMatchId(channel: string): string | null {
 export class RedisBallEventBus implements BallEventBus {
   private readonly url: string;
   private readonly createClientFn: typeof createClient;
+  private readonly publisherOnly: boolean;
   private publisher: RedisClientType | null = null;
   private subscriber: RedisClientType | null = null;
   private handler: Listener | null = null;
@@ -64,6 +67,7 @@ export class RedisBallEventBus implements BallEventBus {
   constructor(options: RedisBusOptions) {
     this.url = options.url;
     this.createClientFn = options.createClientFn ?? createClient;
+    this.publisherOnly = options.publisherOnly === true;
   }
 
   private reconnectDelay(retries: number): number {
@@ -87,8 +91,6 @@ export class RedisBallEventBus implements BallEventBus {
     };
 
     this.publisher = this.createClientFn(options) as RedisClientType;
-    this.subscriber = this.createClientFn(options) as RedisClientType;
-
     this.publisher.on('ready', () => {
       this.publisherReady = true;
       log.info('Redis publisher ready');
@@ -100,6 +102,21 @@ export class RedisBallEventBus implements BallEventBus {
       this.publisherReady = false;
       log.warn({ err: err.message }, 'Redis publisher error');
     });
+
+    if (this.publisherOnly) {
+      try {
+        await this.publisher.connect();
+      } catch (err) {
+        log.warn(
+          { err: (err as Error).message },
+          'Redis unavailable at startup — realtime publishing degraded; reconnecting in background',
+        );
+        void this.publisher?.connect().catch(() => undefined);
+      }
+      return;
+    }
+
+    this.subscriber = this.createClientFn(options) as RedisClientType;
 
     this.subscriber.on('ready', () => {
       this.subscriberReady = true;
@@ -185,11 +202,11 @@ export class RedisBallEventBus implements BallEventBus {
   }
 
   isSubscriberReady(): boolean {
-    return this.subscriberReady;
+    return this.publisherOnly ? this.publisherReady : this.subscriberReady;
   }
 
   isDegraded(): boolean {
-    return !this.publisherReady || !this.subscriberReady;
+    return !this.publisherReady || (!this.publisherOnly && !this.subscriberReady);
   }
 
   async close(): Promise<void> {

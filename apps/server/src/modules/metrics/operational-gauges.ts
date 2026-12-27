@@ -3,6 +3,7 @@ import { setGauge } from '../../lib/metrics.js';
 import { getRealtimeHub } from '../../websocket/realtime.registry.js';
 import { getSimulatorService } from '../simulator/simulator.registry.js';
 import { getSimulatorRuntime } from '../simulator/simulator.state.js';
+import { isSimulatorHeartbeatFresh, readSimulatorControl } from '../simulator/simulator.control.js';
 import { getAIProvider } from '../ai/ai.registry.js';
 import { getPushConfig } from '../notifications/notifications.config.js';
 
@@ -96,12 +97,20 @@ export async function refreshOperationalGauges(prisma: PrismaClient): Promise<vo
 
   const simulator = getSimulatorService();
   const runtime = getSimulatorRuntime();
+  let simulatorRunning = Boolean(simulator && runtime.running);
+  let simulatorPaused = runtime.paused;
+  if (!simulator) {
+    // API-only instance: reflect the dedicated worker via its heartbeat.
+    const control = await readSimulatorControl(prisma).catch(() => null);
+    simulatorRunning = isSimulatorHeartbeatFresh(control);
+    simulatorPaused = control?.paused ?? false;
+  }
   setGauge(
     'krikbuzz_simulator_running',
-    'Simulator worker running in this process (1/0)',
-    simulator && runtime.running ? 1 : 0,
+    'Simulator worker running (1/0)',
+    simulatorRunning ? 1 : 0,
   );
-  setGauge('krikbuzz_simulator_paused', 'Simulator paused by admin (1/0)', runtime.paused ? 1 : 0);
+  setGauge('krikbuzz_simulator_paused', 'Simulator paused by admin (1/0)', simulatorPaused ? 1 : 0);
   setGauge('krikbuzz_ai_configured', 'AI provider configured (1/0)', getAIProvider() ? 1 : 0);
   setGauge(
     'krikbuzz_push_configured',
