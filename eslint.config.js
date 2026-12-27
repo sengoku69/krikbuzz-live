@@ -54,5 +54,21 @@ export default tseslint.config(
       globals: { ...globals.node },
     },
   },
+  {
+    // PWA service worker runs in a ServiceWorkerGlobalScope (not a browser window).
+    files: ['apps/web/public/sw.js'],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'script',
+      globals: {
+        self: 'readonly',
+        caches: 'readonly',
+        clients: 'readonly',
+        fetch: 'readonly',
+        Response: 'readonly',
+        URL: 'readonly',
+      },
+    },
+  },
   prettier,
 );

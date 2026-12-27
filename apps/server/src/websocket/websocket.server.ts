@@ -9,6 +9,7 @@ import {
   type BallFeedSocketEvent,
 } from '@krikbuzz/shared';
 import { createModuleLogger } from '../config/logger.js';
+import { incCounter } from '../lib/metrics.js';
 import { BallFeedHub } from './websocket.registry.js';
 import { validateUpgradeRequest } from './websocket.validation.js';
 import { errorEvent, parseClientMessage, pongEvent, serialize } from './websocket.protocol.js';
@@ -82,6 +83,9 @@ export class BallFeedServer {
       this.options.allowedOrigins,
     );
     if (!result.ok) {
+      incCounter('krikbuzz_ws_upgrade_rejections_total', 'Rejected WebSocket upgrades', {
+        code: result.code,
+      });
       log.info({ code: result.code, status: result.status }, 'Rejected WebSocket upgrade');
       this.rejectUpgrade(socket, result.status, result.code, result.message);
       return;

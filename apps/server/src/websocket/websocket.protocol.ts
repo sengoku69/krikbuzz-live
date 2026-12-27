@@ -5,6 +5,8 @@ import type {
   ChatSocketEvent,
   CommentarySocketEvent,
   ErrorSocketEvent,
+  InningsSummarySocketEvent,
+  InningsSummaryView,
   PingSocketEvent,
   PongSocketEvent,
   ReplaySocketEvent,
@@ -59,13 +61,21 @@ export function commentaryEvent(
   return { type: 'commentary', matchId, seq, commentary };
 }
 
+export function summaryEvent(
+  matchId: string,
+  summary: InningsSummaryView,
+): InningsSummarySocketEvent {
+  return { type: 'summary', matchId, summary };
+}
+
 export function serialize(message: unknown): string {
   return JSON.stringify(message);
 }
 
-export type RealtimeEvent = BallSocketEvent | ChatSocketEvent | CommentarySocketEvent;
+export type RealtimeEvent =
+  BallSocketEvent | ChatSocketEvent | CommentarySocketEvent | InningsSummarySocketEvent;
 
-/** Validates a realtime event received from Redis (ball, chat or commentary). */
+/** Validates a realtime event received from Redis (ball, chat, commentary or summary). */
 export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -84,6 +94,15 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     if (typeof obj.seq !== 'number' || !Number.isInteger(obj.seq) || obj.seq < 1) return null;
     if (typeof obj.commentary !== 'string' || obj.commentary.trim().length === 0) return null;
     return obj as unknown as CommentarySocketEvent;
+  }
+  if (obj.type === 'summary') {
+    const summary = obj.summary as Record<string, unknown> | undefined;
+    if (!summary || typeof summary !== 'object') return null;
+    if (typeof obj.matchId !== 'string' || typeof summary.id !== 'string') return null;
+    if (typeof summary.inningsId !== 'string' || typeof summary.summary !== 'string') return null;
+    if (typeof summary.inningsNumber !== 'number' || typeof summary.cycleNumber !== 'number')
+      return null;
+    return obj as unknown as InningsSummarySocketEvent;
   }
   return null;
 }

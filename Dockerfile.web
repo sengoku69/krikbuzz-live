@@ -1,0 +1,65 @@
+# syntax=docker/dockerfile:1.7
+# ── Krikbuzz Live web app (Next.js standalone) ───────────────────────────────
+#
+# Multi-stage build:
+#   deps    → full workspace install (build tooling)
+#   build   → builds @krikbuzz/shared and the Next.js production bundle in
+#             standalone mode (`.next/standalone` is self-contained)
+#   runner  → minimal runtime: only the traced server files, static assets and
+#             public directory; non-root user; no dev dependencies or source.
+#
+# Build-time NEXT_PUBLIC_* values are inlined into the client bundle (never
+# secrets). BACKEND_URL is read at container start by the `/api/*` rewrite, so
+# the same image works in every environment.
+
+FROM node:22-bookworm-slim AS base
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+
+# ── deps: full workspace install (cached on manifests only) ──────────────────
+FROM base AS deps
+ENV NODE_ENV=development
+COPY package.json package-lock.json ./
+COPY apps/server/package.json apps/server/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY packages/shared/package.json packages/shared/package.json
+COPY packages/cricket-engine/package.json packages/cricket-engine/package.json
+RUN npm ci --ignore-scripts
+
+# ── build: shared package + Next.js standalone output ────────────────────────
+FROM deps AS build
+ENV NODE_ENV=production \
+    NEXT_OUTPUT=standalone
+# Only public build-time values may be passed as build args (never secrets).
+ARG NEXT_PUBLIC_WS_URL=""
+ARG NEXT_PUBLIC_SITE_URL=""
+ARG BACKEND_URL="http://api:4000"
+ENV NEXT_PUBLIC_WS_URL=${NEXT_PUBLIC_WS_URL} \
+    NEXT_PUBLIC_SITE_URL=${NEXT_PUBLIC_SITE_URL} \
+    BACKEND_URL=${BACKEND_URL}
+COPY . .
+RUN npm run build --workspace @krikbuzz/shared \
+ && npm run build --workspace @krikbuzz/web
+
+# ── runner: minimal runtime ──────────────────────────────────────────────────
+FROM base AS runner
+ENV NODE_ENV=production \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+
+RUN groupadd --system --gid 1001 krikbuzz \
+ && useradd --system --uid 1001 --gid krikbuzz --home-dir /app --shell /usr/sbin/nologin krikbuzz
+
+# `.next/standalone` contains the traced node_modules, server.js and package.json
+# (the monorepo layout is preserved: apps/web/server.js).
+COPY --from=build --chown=krikbuzz:krikbuzz /app/apps/web/.next/standalone ./
+COPY --from=build --chown=krikbuzz:krikbuzz /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=build --chown=krikbuzz:krikbuzz /app/apps/web/public ./apps/web/public
+
+USER krikbuzz
+EXPOSE 3000
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+CMD ["node", "apps/web/server.js"]

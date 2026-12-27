@@ -165,3 +165,63 @@ Persistence wraps the engine inside a Prisma transaction; the engine itself stay
 - CORS: explicit origin allow-list with credentials; unknown origins are refused.
 - Input validation with Zod on every request body/query; request size capped.
 - Error responses never include internal details or stack traces.
+
+## Phase 7 — Production readiness, observability and bonus features (implemented)
+
+### Process roles and coordination
+
+- **web** (Next.js): UI, PWA manifest + service worker, `/api/*` rewrite proxy. Stateless.
+- **api** (`apps/server/src/server.ts`): REST + native WebSocket server. With `WORKERS_ENABLED=false` and `SIMULATOR_AUTOSTART=false` it runs no background jobs; scale it horizontally behind a load balancer.
+- **worker** (`apps/server/src/worker.ts`, `npm run start:worker`): runs the shared `startBackgroundWorkers()` set (commentary outbox, innings-summary outbox, push-notification outbox, prediction reconciliation) and, when `SIMULATOR_AUTOSTART=true`, the simulator. Exposes `/health` on `WORKER_HEALTH_PORT`.
+- Coordination mechanisms: the simulator is **single-leader** via a PostgreSQL session advisory lock (`SIMULATOR_LOCK_KEY`); outbox workers are **claim-safe** (conditional `UPDATE … WHERE status = 'PENDING'`), so every API instance or worker replica can run them without duplicate processing. Publish-after-commit and Redis Pub/Sub fan-out are unchanged, so every API instance receives every event.
+- `WORKERS_ENABLED` defaults to `true`: a single-process deployment (local dev, simple hosts) runs everything in one API process; the separated layout is recommended for production (`docker-compose.prod.yml`).
+
+### AI innings summary (`modules/ai-summary/`)
+
+- When an innings completes inside the ball transaction, `enqueueInningsSummary` upserts one `InningsSummary` row (`PENDING`, unique `inningsId`). The innings transition itself is never delayed by AI.
+- `buildInningsSummaryEvidence` computes every figure from persisted `Innings`/`Ball` rows: total/wickets/overs/run rate, ending reason, first-innings context and target, top batters and bowlers, boundary share, fall of wickets, over-by-over progression, best over, top partnership and dot balls.
+- `processPendingSummaries` claims due jobs, calls `provider.generateInningsSummary` with the verified evidence JSON only, validates the output (`parseSummaryOutput`), stores `COMPLETED` once, publishes `{ type: "summary", matchId, summary }` on `krikbuzz:match:{id}:summary` and enqueues an opt-in `INNINGS_SUMMARY` push job. Failures retry with backoff and become `FAILED` after `SUMMARY_MAX_ATTEMPTS`; jobs stay `PENDING` when no provider is configured (never fabricated). `GET /api/matches/:id/summaries?cycle=` returns the current (or a historical) cycle's summaries plus `aiConfigured`.
+- UI: `InningsSummariesPanel` on the Match Centre shows the AI narrative labelled **AI-generated**, with verified numerical statistics in a separate block; `FAILED` shows an honest unavailable state; the previous cycle's completed summaries are shown as the final result view.
+
+### Push notifications (`modules/notifications/`)
+
+- **Outbox in the transaction**: `processDelivery` enqueues `WICKET` / `BOUNDARY` / `OVER_COMPLETED` / `MATCH_COMPLETED` jobs; `scoreOverPredictions` enqueues a personal `PREDICTION_SCORED` job per fan; the summary worker enqueues `INNINGS_SUMMARY`. All use `dedupeKey` for idempotency and never throw into the business transaction.
+- **Worker**: `processPendingNotifications` claims due jobs, resolves message text from persisted rows (ball, score after delivery, over total, cycle result, prediction verdict, summary text), selects eligible subscriptions (FAN, master switch on, event preference on, target user for personal events), sends via `web-push` (VAPID), removes 404/410 and repeatedly failing subscriptions, and retries transient failures with backoff. Push unconfigured → jobs `SKIPPED`. Push failures never affect scoring or ball delivery.
+- **API**: `GET /api/push/config` (public key only), `POST /api/push/subscribe|unsubscribe|test`, `GET/PUT /api/push/preferences` (FAN only). Permission is requested only from an explicit click in the Profile UI.
+
+### Observability (`lib/metrics.ts`, `middleware/metrics.ts`, `modules/metrics/`)
+
+- A dependency-free Prometheus registry renders counters, gauges and histograms at `GET /api/metrics` (text exposition 0.0.4). Optional bearer `METRICS_TOKEN`; disable with `METRICS_ENABLED=false`.
+- Instrumentation points: HTTP middleware (method, matched route pattern or `unmatched`, status class; latency histogram; 5xx counter), `BallFeedHub` (active connections, deliveries, delivery age histogram, replays, replayed balls, sequence gaps), `WebSocket` upgrade rejections, moderation (approve/reject/unavailable, rejected messages), chat approvals/rate-limits, prediction submissions/scoring, AI calls per operation/provider/outcome and latency, commentary/summary/notification job outcomes and backlog gauges (refreshed on scrape by `refreshOperationalGauges`), simulator/Redis/AI/push state gauges.
+- Readiness (`/api/health/ready`) adds informational worker checks (`commentaryWorker`, `summaryWorker`, `notificationWorker`) that never degrade readiness.
+- Logs: pino structured JSON (`LOG_LEVEL`), redaction of auth headers/cookies/password/token fields, request ids via pino-http (health checks excluded from access logs).
+
+### Alerting rules (configurable — no vendor baked in)
+
+Scrape `GET /api/metrics` (and probe `/api/health` + `/api/health/ready`). No
+notifications are sent without configured credentials; wire these into your
+monitoring provider (Prometheus Alertmanager, Grafana, Better Stack, etc.):
+
+| Alert                          | Condition (example)                                                                                                                              | Severity                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| API unavailable                | `up == 0` or `/api/health` non-200 for 1 min                                                                                                     | Critical                      |
+| PostgreSQL unavailable         | `/api/health/ready` status `down` / `checks.database != "ok"` for 1 min                                                                          | Critical                      |
+| Redis unavailable              | `krikbuzz_redis_publisher_up == 0` or `krikbuzz_redis_subscriber_up == 0` for 2 min                                                              | Warning                       |
+| Simulator stopped              | `krikbuzz_simulator_running == 0` (or `krikbuzz_simulator_paused == 1`) on the worker for 2 min                                                  | Warning                       |
+| Commentary backlog             | `krikbuzz_commentary_jobs_pending > 200` for 10 min                                                                                              | Warning                       |
+| Summary backlog                | `krikbuzz_innings_summary_jobs_pending > 50` for 10 min                                                                                          | Warning                       |
+| Notification backlog           | `krikbuzz_notification_jobs_pending > 200` for 10 min                                                                                            | Warning                       |
+| Repeated AI provider failures  | `increase(krikbuzz_ai_provider_failures_total[5m]) > 10`                                                                                         | Warning                       |
+| AI provider down               | `increase(krikbuzz_ai_requests_total{outcome="error"}[5m]) > 5` and `== increase(...)`                                                           | Critical if chat/Ask affected |
+| Abnormal WebSocket disconnects | `increase(krikbuzz_ws_disconnections_total[5m]) > 50` with low `krikbuzz_ws_connections_active`                                                  | Warning                       |
+| Sequence gaps                  | `increase(krikbuzz_ws_sequence_gaps_total[5m]) > 0`                                                                                              | Warning                       |
+| High HTTP error rate           | `sum(rate(krikbuzz_http_requests_total{status="5xx"}[5m])) / sum(rate(krikbuzz_http_requests_total[5m])) > 0.02`                                 | Critical                      |
+| Excessive latency              | `histogram_quantile(0.95, sum(rate(krikbuzz_http_request_duration_seconds_bucket[5m])) by (le, route)) > 1` for 5 min                            | Warning                       |
+| Ball delivery latency          | `histogram_quantile(0.95, sum(rate(krikbuzz_ball_delivery_latency_seconds_bucket[5m])) by (le)) > 1`                                             | Warning                       |
+| Failed jobs                    | `increase(krikbuzz_commentary_jobs_total{outcome="failed"}[15m]) > 0` or `increase(krikbuzz_notification_jobs_total{outcome="failed"}[15m]) > 0` | Warning                       |
+
+### PWA, Voice and Profile (frontend)
+
+- PWA: `apps/web/public/manifest.webmanifest`, `public/sw.js` (navigations network-first with `/offline` fallback; static assets stale-while-revalidate; **`/api/*` never intercepted**; push + notificationclick handlers), `ServiceWorkerRegistrar` (production only), `PwaInstallPrompt` (Home, only when `beforeinstallprompt` fires, dismissal remembered), `ConnectivityBanner` + `/offline` page (cached scores are never presented as live).
+- Voice: `hooks/use-voice.ts` wraps `SpeechRecognition`/`speechSynthesis`; transcripts submit through the same `POST /api/matches/:id/ask`; unsupported/denied states keep text input working; spoken answers are muted by default under reduced motion and can be toggled; nothing is recorded or stored.
+- Profile: `/profile` (`features/profile/profile-view.tsx`) shows account info, name update (`PATCH /api/profile`), real stats and `NotificationPreferencesCard` (opt-in enable/disable, per-event toggles, test notification). The header bell links to notification preferences; signed-in users get a "Profile & alerts" sidebar entry.

@@ -11,6 +11,8 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<PublicUser>;
   signup: (name: string, email: string, password: string) => Promise<PublicUser>;
   logout: () => Promise<void>;
+  /** Re-fetches `/api/auth/me` (e.g. after the profile display name changes). */
+  refresh: () => Promise<void>;
 }
 
 const AuthContext = React.createContext<AuthContextValue | null>(null);
@@ -67,6 +69,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     queryClient.invalidateQueries({ queryKey: ['auth'] });
   }, [queryClient]);
 
+  const refresh = React.useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+  }, [queryClient]);
+
   const value = React.useMemo<AuthContextValue>(
     () => ({
       user: meQuery.data ?? null,
@@ -74,8 +80,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       login,
       signup,
       logout,
+      refresh,
     }),
-    [meQuery.data, meQuery.isLoading, login, signup, logout],
+    [meQuery.data, meQuery.isLoading, login, signup, logout, refresh],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -35,6 +35,10 @@ export function createTestPrisma(): PrismaClient {
 
 /** Deletes all rows in dependency order. */
 export async function resetDatabase(prisma: PrismaClient): Promise<void> {
+  await prisma.notificationJob.deleteMany();
+  await prisma.pushSubscription.deleteMany();
+  await prisma.notificationPreference.deleteMany();
+  await prisma.inningsSummary.deleteMany();
   await prisma.commentary.deleteMany();
   await prisma.ball.deleteMany();
   await prisma.innings.deleteMany();

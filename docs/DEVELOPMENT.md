@@ -62,22 +62,26 @@ The server validates the environment at boot with Zod and refuses to start with 
 
 ## Scripts
 
-| Command                             | Description                                  |
-| ----------------------------------- | -------------------------------------------- |
-| `npm run dev`                       | Run API + web app together                   |
-| `npm run build`                     | Build shared packages, server and web app    |
-| `npm run lint` / `lint:fix`         | ESLint across the monorepo                   |
-| `npm run format` / `format:check`   | Prettier                                     |
-| `npm run typecheck`                 | TypeScript across every workspace            |
-| `npm test`                          | Unit + contract tests for all workspaces     |
-| `npm run test:contract`             | API contract tests (Supertest)               |
-| `npm run test:integration`          | Database integration tests                   |
-| `npm run test:e2e`                  | Playwright browser tests (needs running app) |
-| `npm run db:generate`               | Regenerate Prisma Client                     |
-| `npm run db:migrate`                | Create/apply development migrations          |
-| `npm run db:deploy`                 | Apply committed migrations (production/CI)   |
-| `npm run db:seed`                   | Seed reference data and provision admin      |
-| `npm run docker:up` / `docker:down` | Start/stop PostgreSQL + Redis                |
+| Command                               | Description                                         |
+| ------------------------------------- | --------------------------------------------------- |
+| `npm run dev`                         | Run API + web app together                          |
+| `npm run build`                       | Build shared packages, server and web app           |
+| `npm run lint` / `lint:fix`           | ESLint across the monorepo                          |
+| `npm run format` / `format:check`     | Prettier                                            |
+| `npm run typecheck`                   | TypeScript across every workspace                   |
+| `npm test`                            | Unit + contract tests for all workspaces            |
+| `npm run test:contract`               | API contract tests (Supertest)                      |
+| `npm run test:integration`            | Database integration tests                          |
+| `npm run test:e2e`                    | Playwright browser tests (needs running app)        |
+| `npm run db:generate`                 | Regenerate Prisma Client                            |
+| `npm run db:migrate`                  | Create/apply development migrations                 |
+| `npm run db:deploy`                   | Apply committed migrations (production/CI)          |
+| `npm run db:seed`                     | Seed reference data and provision admin             |
+| `npm run docker:up` / `docker:down`   | Start/stop PostgreSQL + Redis                       |
+| `npm run test:load` / `test:load:api` | 50-client WebSocket load test / HTTP API load test  |
+| `npm run push:keys`                   | Generate Web Push VAPID keys                        |
+| `npm run db:backup` / `db:restore`    | Logical PostgreSQL backup / isolated restore        |
+| `npm run start:worker` / `dev:worker` | Standalone background worker (outboxes + simulator) |
 
 ## Realtime and Redis
 
@@ -117,6 +121,65 @@ AI_PROVIDER=mock REDIS_URL=redis://127.0.0.1:6379 npm run dev:server
 ```
 
 The mock performs rule-based moderation (blocks abuse/insults), templated ball commentary and evidence-lookup answers — it never calls an external service. For a real provider set e.g. `AI_PROVIDER=gemini` + `AI_API_KEY=...` (or `groq` / `openrouter` / `bedrock`). The admin dashboard shows which provider and model are active.
+
+## Phase 7 features locally
+
+### Background workers and process roles
+
+By default the API process runs the background workers (`WORKERS_ENABLED=true`):
+AI commentary outbox, AI innings-summary outbox, push-notification outbox and
+prediction reconciliation, plus the simulator unless `SIMULATOR_AUTOSTART=false`.
+To mirror production locally, run the API without workers and start the worker
+separately:
+
+```bash
+WORKERS_ENABLED=false SIMULATOR_AUTOSTART=false npm run dev:server
+SIMULATOR_AUTOSTART=true npm run dev:worker      # health on WORKER_HEALTH_PORT (4100)
+```
+
+### Web Push notifications
+
+```bash
+npm run push:keys     # prints PUSH_VAPID_PUBLIC_KEY / PUSH_VAPID_PRIVATE_KEY
+# add both to .env (never commit the private key), then restart the API
+```
+
+Push requires HTTPS in the browser (or `http://localhost` during development).
+Open **Profile & alerts** (`/profile#notifications`), click **Enable on this
+device**, and use **Send test notification**. Without VAPID keys the UI says
+push is not configured and notification jobs are marked `SKIPPED`.
+
+### Observability
+
+- `GET /api/metrics` — Prometheus text exposition (set `METRICS_TOKEN` to require
+  `Authorization: Bearer <token>`; `METRICS_ENABLED=false` disables it).
+- `GET /api/health/ready` — dependency checks plus informational worker status.
+- `npm run test:load` (50-client WebSocket latency) and `npm run test:load:api`
+  (HTTP API latency, bounded to stay within the per-IP rate limit).
+
+### Backups and restore drill
+
+```bash
+npm run db:backup -- --out backups/dev.dump
+# create an EMPTY isolated database first, then restore into it:
+npm run db:restore -- backups/dev.dump --target-db krikbuzz_live_restore
+DATABASE_URL="postgresql://.../krikbuzz_live_restore" npx prisma migrate status
+```
+
+The restore script refuses to target the database in `DATABASE_URL` unless
+`--allow-target-db` is passed. See `docs/DISASTER_RECOVERY.md` for the full
+procedure and the executed drill results.
+
+### Containers (requires Docker)
+
+```bash
+docker build -f Dockerfile . -t krikbuzz-live-api
+docker build -f Dockerfile.web . -t krikbuzz-live-web
+docker compose -f docker-compose.prod.yml up --build -d
+```
+
+Docker is not installed on the development machine used for Phases 1–7, so
+these commands were reviewed but not executed here (see `docs/DEPLOYMENT.md`).
 
 ## Testing
 

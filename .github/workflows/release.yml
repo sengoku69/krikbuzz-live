@@ -1,0 +1,188 @@
+name: Release
+
+# Builds and publishes production artifacts on main. Deployment is manual and
+# gated behind a protected GitHub Environment — nothing is deployed publicly
+# without explicit authorization and configured secrets.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: krikbuzz
+          POSTGRES_PASSWORD: ci-password
+          POSTGRES_DB: krikbuzz_live_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U krikbuzz -d krikbuzz_live_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+    env:
+      DATABASE_URL: postgresql://krikbuzz:ci-password@localhost:5432/krikbuzz_live_test?schema=public
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: ci-secret-that-is-at-least-32-characters-long
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:packages
+      - run: npm run db:generate
+      - run: npx prisma validate
+      - run: npm run db:deploy
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run build:server
+      - run: npm run build:web
+        env:
+          BACKEND_URL: http://localhost:4000
+      - run: npm audit --omit=dev --audit-level=high
+
+  publish-images:
+    name: Build and publish container images (GHCR)
+    runs-on: ubuntu-latest
+    needs: verify
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Normalise image names
+        id: names
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          repo=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
+          echo "api=ghcr.io/${owner}/${repo}-api" >> "$GITHUB_OUTPUT"
+          echo "web=ghcr.io/${owner}/${repo}-web" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push API + worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: |
+            ${{ steps.names.outputs.api }}:sha-${{ github.sha }}
+            ${{ steps.names.outputs.api }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.web
+          push: true
+          build-args: |
+            BACKEND_URL=http://api:4000
+            NEXT_PUBLIC_WS_URL=${{ vars.NEXT_PUBLIC_WS_URL || '' }}
+            NEXT_PUBLIC_SITE_URL=${{ vars.NEXT_PUBLIC_SITE_URL || '' }}
+          tags: |
+            ${{ steps.names.outputs.web }}:sha-${{ github.sha }}
+            ${{ steps.names.outputs.web }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-artifacts:
+    name: Publish build artifacts
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:packages
+      - run: npm run db:generate
+      - run: npm run build:server
+      - run: npm run build:web
+        env:
+          BACKEND_URL: http://localhost:4000
+      - name: Package server bundle
+        run: |
+          tar -czf krikbuzz-server-${{ github.sha }}.tar.gz -C apps/server dist package.json
+      - name: Package web standalone build
+        run: |
+          tar -czf krikbuzz-web-${{ github.sha }}.tar.gz -C apps/web .next public package.json next.config.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: krikbuzz-release-${{ github.sha }}
+          path: |
+            krikbuzz-server-${{ github.sha }}.tar.gz
+            krikbuzz-web-${{ github.sha }}.tar.gz
+          retention-days: 14
+
+  # Manual, protected deployment job. Does nothing until a repository owner
+  # creates a `production` Environment with required reviewers and sets the
+  # DEPLOY_* secrets (see docs/DEPLOYMENT.md). Never deploys automatically.
+  deploy:
+    name: Deploy to production (manual, protected)
+    runs-on: ubuntu-latest
+    needs: [publish-images, publish-artifacts]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL || '' }}
+    steps:
+      - name: Check deployment configuration
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "::error::Production deployment is not configured. Create a 'production' Environment and set DEPLOY_HOST/DEPLOY_USER/DEPLOY_KEY secrets (see docs/DEPLOYMENT.md)."
+            exit 1
+          fi
+          echo "Deployment target configured; proceeding with the host-specific rollout step."
+      # Host-specific rollout (SSH / platform CLI) intentionally left to the
+      # operator — see docs/DEPLOYMENT.md §5 for the exact commands:
+      #   docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d
+      # The images are published as ghcr.io/<owner>/<repo>-api:sha-<sha> and -web:sha-<sha>.
+      - name: Rollout reminder
+        run: |
+          echo "Images: ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ github.event.repository.name }}-api:sha-${GITHUB_SHA}"
+          echo "        ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ github.event.repository.name }}-web:sha-${GITHUB_SHA}"
+          echo "Run the protected deployment procedure documented in docs/DEPLOYMENT.md."

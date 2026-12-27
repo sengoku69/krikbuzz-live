@@ -95,3 +95,19 @@ export const INSUFFICIENT_DATA_ANSWER =
 export function isInsufficientAnswer(answer: string): boolean {
   return answer.toLowerCase().includes("i don't have enough information in the current match data");
 }
+
+const summarySchema = z.object({
+  summary: z.string().trim().min(1).max(1200),
+});
+
+export function parseSummaryOutput(text: string): { summary: string } {
+  const parsed = summarySchema.safeParse(extractJsonObject(text));
+  if (!parsed.success) {
+    throw new AIInvalidResponseError('Innings summary output failed validation');
+  }
+  const cleaned = parsed.data.summary.replace(/\s+/g, ' ').trim();
+  if (cleaned.length < 20 || cleaned.length > 900) {
+    throw new AIInvalidResponseError('Innings summary length is out of bounds');
+  }
+  return { summary: cleaned };
+}

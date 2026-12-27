@@ -1,0 +1,27 @@
+# Build context exclusions for Docker images (Phase 7).
+# Keep local secrets, build output, dev databases and test artifacts out of images.
+
+node_modules
+**/node_modules
+.git
+.github
+.env
+.env.*
+!.env.example
+.local
+.pgdata
+artifacts
+coverage
+playwright-report
+test-results
+blob-report
+**/.next
+**/dist
+**/*.tsbuildinfo
+apps/server/src/generated
+apps/web/next-env.d.ts
+.claude
+.vscode
+.idea
+*.log
+npm-debug.log*

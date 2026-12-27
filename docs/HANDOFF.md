@@ -4,19 +4,28 @@ Date: 2026-12-27
 
 ## Where things stand
 
-| Phase | Scope                                                    | Status                                                    |
-| ----- | -------------------------------------------------------- | --------------------------------------------------------- |
-| 1     | Foundation, auth, schema, design system                  | Complete (committed in `b2a6f04`)                         |
-| 2     | Cricket engine, transactional ball processing, simulator | Complete (committed in `b2a6f04`)                         |
-| 3     | Native WebSocket, Redis Pub/Sub, replay, reconnection    | Complete (committed in `b2a6f04`, tag `phase-3-complete`) |
-| 4     | Over predictions, automatic scoring, leaderboard         | Complete — uncommitted working tree                       |
-| 5     | Fan chat + moderation, AI commentary, Ask the Match      | Complete — uncommitted working tree                       |
-| 6     | Product integration, polish, responsiveness, a11y, QA    | Complete — uncommitted working tree                       |
-| 7     | Deployment, CI, bonus features                           | Not started (see `docs/PHASE_ROADMAP.md`)                 |
+| Phase | Scope                                                    | Status                                                                                                           |
+| ----- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 1     | Foundation, auth, schema, design system                  | Complete (committed in `b2a6f04`)                                                                                |
+| 2     | Cricket engine, transactional ball processing, simulator | Complete (committed in `b2a6f04`)                                                                                |
+| 3     | Native WebSocket, Redis Pub/Sub, replay, reconnection    | Complete (committed in `b2a6f04`, tag `phase-3-complete`)                                                        |
+| 4     | Over predictions, automatic scoring, leaderboard         | Complete (committed in `fa29dd2`)                                                                                |
+| 5     | Fan chat + moderation, AI commentary, Ask the Match      | Complete (committed in `fa29dd2`)                                                                                |
+| 6     | Product integration, polish, responsiveness, a11y, QA    | Complete (committed in `fa29dd2`)                                                                                |
+| 7     | Deployment, CI, observability, bonus features            | Complete — see `docs/DEPLOYMENT.md`, `docs/SECURITY.md`, `docs/DISASTER_RECOVERY.md`, `docs/FINAL_EVALUATION.md` |
 
-Nothing is pushed to a remote. The Phase 4–6 work sits on `main` on top of commit `b2a6f04`
-(`feat: complete phases 1-3 foundation and realtime infrastructure`) with the annotated tag
-`phase-3-complete`.
+Nothing is pushed to a remote (no remote is configured). Phases 1–3 are committed in `b2a6f04`
+(tag `phase-3-complete`); Phases 4–6 in `fa29dd2`; Phase 7 is committed on top of that on `main`.
+
+> **Phase 7 summary:** production Dockerfiles + `docker-compose.prod.yml`, standalone worker
+> (`apps/server/src/worker.ts`), CI/release GitHub Actions workflows, Prometheus metrics at
+> `GET /api/metrics` + readiness worker status + alerting docs, security review, executed
+> backup/restore drill, PWA (manifest/icons/service worker/offline fallback/install prompt),
+> opt-in Web Push notifications with a durable outbox and preferences, Voice Ask the Match,
+> durable AI innings summaries with a Match Centre panel, and a Profile page. See
+> `docs/FINAL_EVALUATION.md` for the requirement-by-requirement evidence and
+> `docs/DEPLOYMENT.md §8` for the honest list of items that could not be executed here
+> (Docker builds, public deployment, GitHub Actions run, real AI/push credentials).
 
 ## Delivered in Phase 4 — Predictions and leaderboard
 

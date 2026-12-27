@@ -6,6 +6,7 @@ import {
   type CreateChatMessageInput,
 } from '@krikbuzz/shared';
 import { getPrisma } from '../../lib/prisma.js';
+import { incCounter } from '../../lib/metrics.js';
 import { consumeRateLimit } from '../../lib/redis-commands.js';
 import {
   AppError,
@@ -68,6 +69,7 @@ export async function submitChatMessage(
     CHAT_RATE_LIMIT_WINDOW_SECONDS * 1000,
   );
   if (!limit.allowed) {
+    incCounter('krikbuzz_chat_rate_limited_total', 'Chat submissions rejected by rate limit');
     throw new RateLimitedError(
       'CHAT_RATE_LIMITED',
       'You are sending messages too quickly. Please try again shortly.',
@@ -95,6 +97,7 @@ export async function submitChatMessage(
     include: { user: { select: { id: true, name: true } } },
   });
   const view = toChatMessageView(created);
+  incCounter('krikbuzz_chat_messages_approved_total', 'Chat messages approved and persisted');
 
   // Publish only after the commit. Realtime failures never fail the request.
   emitRealtimeEvent(matchId, { type: 'chat', message: view });

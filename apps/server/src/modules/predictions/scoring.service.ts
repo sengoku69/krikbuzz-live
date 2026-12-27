@@ -1,6 +1,9 @@
-import { bucketForRuns, scorePrediction } from '@krikbuzz/shared';
+import { bucketDisplayLabel, bucketForRuns, scorePrediction } from '@krikbuzz/shared';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { createModuleLogger } from '../../config/logger.js';
+import { incCounter } from '../../lib/metrics.js';
+import { enqueueNotification } from '../notifications/notifications.service.js';
+import { getPushConfig } from '../notifications/notifications.config.js';
 
 const log = createModuleLogger('prediction-scoring');
 
@@ -39,12 +42,13 @@ export async function scoreOverPredictions(
 ): Promise<number> {
   const pending = await tx.prediction.findMany({
     where: { inningsId, overNumber, status: 'PENDING' },
-    select: { id: true, bucket: true },
+    select: { id: true, bucket: true, userId: true, matchId: true },
   });
   if (pending.length === 0) return 0;
 
   const runs = await getOverRuns(tx, inningsId, overNumber);
   const actualBucket = bucketForRuns(runs);
+  const notifyPredictionResults = getPushConfig().predictionResults;
   let scored = 0;
 
   for (const prediction of pending) {
@@ -60,6 +64,30 @@ export async function scoreOverPredictions(
       },
     });
     scored += result.count;
+    if (result.count === 1 && notifyPredictionResults) {
+      // Personal push job for the fan whose prediction was just scored. Durable
+      // outbox row inside the ball transaction; dispatched asynchronously.
+      const verdict = points === 10 ? 'Exact!' : points === 3 ? 'Close!' : 'Missed';
+      await enqueueNotification(tx, {
+        eventType: 'PREDICTION_SCORED',
+        matchId: prediction.matchId,
+        userId: prediction.userId,
+        dedupeKey: `prediction:${prediction.id}`,
+        payload: {
+          predictionId: prediction.id,
+          message: `Over ${overNumber} went for ${runs} runs. You predicted ${bucketDisplayLabel(prediction.bucket)} — ${verdict} +${points} pts.`,
+        },
+      });
+    }
+  }
+
+  if (scored > 0) {
+    incCounter(
+      'krikbuzz_prediction_scoring_total',
+      'Predictions scored',
+      { outcome: 'scored' },
+      scored,
+    );
   }
 
   if (scored > 0) {

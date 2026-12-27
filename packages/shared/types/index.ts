@@ -195,12 +195,20 @@ export interface CommentarySocketEvent {
   commentary: string;
 }
 
+/** Realtime event for a newly generated AI innings summary (published after commit). */
+export interface InningsSummarySocketEvent {
+  type: 'summary';
+  matchId: string;
+  summary: InningsSummaryView;
+}
+
 export type BallFeedSocketEvent =
   | BallSocketEvent
   | SubscribedSocketEvent
   | ReplaySocketEvent
   | ChatSocketEvent
   | CommentarySocketEvent
+  | InningsSummarySocketEvent
   | ErrorSocketEvent
   | PingSocketEvent
   | PongSocketEvent;
@@ -214,6 +222,10 @@ export interface ReadinessResponse {
     redisSubscriber: 'ok' | 'degraded' | 'disabled';
     websocket: 'ok' | 'unavailable';
     simulator: 'ok' | 'paused' | 'unavailable';
+    /** Background workers running in this process (informational, never degrades readiness). */
+    commentaryWorker?: 'ok' | 'disabled';
+    summaryWorker?: 'ok' | 'disabled';
+    notificationWorker?: 'ok' | 'disabled';
   };
   realtime: {
     connectedClients: number;
@@ -373,6 +385,84 @@ export interface CommentaryHistoryResponse {
   commentary: CommentaryView[];
   /** Deliveries whose commentary generation exhausted retries (never shown as commentary). */
   failedSequences?: number[];
+}
+
+// ── AI innings summaries (Phase 7) ──────────────────────────────────────────
+
+export type InningsSummaryStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
+
+/** AI-generated summary for one completed innings. Stats stay separate and verified. */
+export interface InningsSummaryView {
+  id: string;
+  matchId: string;
+  inningsId: string;
+  cycleNumber: number;
+  inningsNumber: number;
+  status: InningsSummaryStatus;
+  /** Generated narrative (null unless COMPLETED). Always AI-generated, never raw stats. */
+  summary: string | null;
+  provider: string | null;
+  model: string | null;
+  generatedAt: string | null;
+  createdAt: string;
+}
+
+export interface InningsSummariesResponse {
+  matchId: string;
+  cycleNumber: number;
+  summaries: InningsSummaryView[];
+  /** False when no AI provider is configured (pending jobs cannot be generated). */
+  aiConfigured: boolean;
+}
+
+// ── Profile & push notifications (Phase 7) ──────────────────────────────────
+
+export interface NotificationPreferences {
+  /** Master switch: false pauses every push for this fan. */
+  enabled: boolean;
+  wickets: boolean;
+  boundaries: boolean;
+  overCompleted: boolean;
+  matchCompleted: boolean;
+  predictions: boolean;
+  /** AI-generated innings summaries for completed innings. */
+  summaries: boolean;
+}
+
+export interface PushConfigResponse {
+  /** True when the server has VAPID keys configured and can deliver push messages. */
+  enabled: boolean;
+  /** Application server public key (safe for browsers), or null when disabled. */
+  publicKey: string | null;
+}
+
+export interface PushSubscriptionPayload {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+export interface ProfileStats {
+  predictions: number;
+  points: number;
+  exactPredictions: number;
+  chatMessages: number;
+  joinedAt: string;
+}
+
+export interface ProfileResponse {
+  user: PublicUser;
+  stats: ProfileStats;
+  preferences: NotificationPreferences;
+  push: {
+    configured: boolean;
+    subscriptions: number;
+  };
+}
+
+export interface UpdateProfileResponse {
+  user: PublicUser;
+  /** Fresh token carrying the updated name (also set as the session cookie). */
+  token: string;
 }
 
 // ── Ask the Match ────────────────────────────────────────────────────────────

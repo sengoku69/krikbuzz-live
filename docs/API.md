@@ -697,3 +697,190 @@ Sent to clients subscribed to the same match, over the existing `/ws?matchId=:id
 ```
 
 Ball events remain exactly `{ "type": "ball", "seq": <number>, "ball": { … } }`.
+
+---
+
+## Phase 7 — Innings summaries, profile, push notifications, metrics
+
+### `GET /api/matches/:id/summaries?cycle=:n`
+
+Public. AI-generated summaries for completed innings of the match's current
+cycle (or a historical cycle when `cycle` is given). The narrative is clearly
+labelled AI-generated; verified numerical statistics are served separately by
+`GET /api/matches/:id` (innings totals) — never inside the summary text.
+
+`200 OK`:
+
+```json
+{
+  "matchId": "demo",
+  "cycleNumber": 3,
+  "aiConfigured": true,
+  "summaries": [
+    {
+      "id": "cuid",
+      "matchId": "demo",
+      "inningsId": "cuid",
+      "cycleNumber": 3,
+      "inningsNumber": 1,
+      "status": "COMPLETED",
+      "summary": "Mumbai Strikers posted 162/6 in 20 overs, led by Arjun Deshmukh with 64. …",
+      "provider": "mock",
+      "model": "mock-rules-v1",
+      "generatedAt": "2026-12-27T10:00:00.000Z",
+      "createdAt": "2026-12-27T09:59:50.000Z"
+    }
+  ]
+}
+```
+
+`status` is one of `PENDING` | `PROCESSING` | `COMPLETED` | `FAILED`; `summary`,
+`provider`, `model` and `generatedAt` are `null` unless `COMPLETED`. When
+`FAILED`, the UI shows “AI summary unavailable for this innings” and the
+verified scorecard remains visible. When no AI provider is configured,
+`aiConfigured` is `false` and jobs stay `PENDING` (nothing is fabricated).
+One summary exists per innings (unique `inningsId`); opening the page never
+regenerates it. `404` for an unknown match.
+
+### `GET /api/profile` — authenticated
+
+The signed-in user's account information, real aggregate activity statistics
+and notification preferences. Never returns password hashes.
+
+```json
+{
+  "user": { "id": "cuid", "name": "Asha", "email": "asha@example.com", "role": "FAN" },
+  "stats": {
+    "predictions": 12,
+    "points": 73,
+    "exactPredictions": 5,
+    "chatMessages": 9,
+    "joinedAt": "…"
+  },
+  "preferences": {
+    "enabled": true,
+    "wickets": true,
+    "boundaries": true,
+    "overCompleted": false,
+    "matchCompleted": true,
+    "predictions": true,
+    "summaries": false
+  },
+  "push": { "configured": false, "subscriptions": 0 }
+}
+```
+
+### `PATCH /api/profile` — authenticated
+
+Body: `{ "name": "New Name" }` (2–80 chars). Updates the display name, sets a
+refreshed session cookie and returns `{ "user": { … }, "token": "<jwt>" }`.
+`400 VALIDATION_ERROR`, `401 UNAUTHORIZED`.
+
+### `GET /api/push/config` — public
+
+Returns whether Web Push is configured and the VAPID **public** key (never the
+private key):
+
+```json
+{ "enabled": true, "publicKey": "B…" }
+```
+
+When keys are not configured: `{ "enabled": false, "publicKey": null }`.
+
+### `POST /api/push/subscribe` — FAN only
+
+Body: `{ "subscription": { "endpoint": "https://…", "keys": { "p256dh": "…", "auth": "…" } }, "userAgent"?: "…" }`.
+The endpoint must be HTTPS (loopback HTTP is accepted for local development).
+Registers or refreshes the browser's push subscription for the signed-in fan
+(upsert on `endpoint`). `201`:
+
+```json
+{
+  "subscription": { "id": "cuid", "endpoint": "https://…", "createdAt": "…" },
+  "pushConfigured": true
+}
+```
+
+`400 VALIDATION_ERROR`, `401`, `403` (ADMIN).
+
+### `POST /api/push/unsubscribe` — FAN only
+
+Body: `{ "endpoint": "https://…" }`. Removes the caller's subscription for that
+endpoint. Idempotent `204`. `400 VALIDATION_ERROR` for an invalid URL.
+
+### `GET /api/push/preferences` — FAN only
+
+`200 OK`: `{ "preferences": { …same shape as above… }, "subscriptions": 1, "pushConfigured": true }`.
+Defaults when the fan has never changed preferences: `enabled`, `wickets`,
+`boundaries`, `matchCompleted`, `predictions` = `true`; `overCompleted`,
+`summaries` = `false`.
+
+### `PUT /api/push/preferences` — FAN only
+
+Body: any non-empty subset of `{ enabled, wickets, boundaries, overCompleted, matchCompleted, predictions, summaries }` (booleans).
+Returns `{ "preferences": { … } }`. `400 VALIDATION_ERROR` for an empty or invalid body.
+
+### `POST /api/push/test` — FAN only
+
+Enqueues a test notification to the caller's registered subscriptions (dispatched
+asynchronously by the notification worker). `202 { "queued": true, "subscriptions": 1 }`.
+`404 NOT_FOUND` when the caller has no subscription.
+
+### `GET /api/metrics` — Prometheus text exposition format
+
+Disabled when `METRICS_ENABLED=false` (`404`). When `METRICS_TOKEN` is set,
+requires `Authorization: Bearer <METRICS_TOKEN>` (or `?token=`) and returns `401`
+otherwise. Content type `text/plain; version=0.0.4; charset=utf-8`.
+
+Key series (all prefixed `krikbuzz_`):
+
+| Metric                                                                                                                                                                                                                                                                      | Type                         | Labels                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------- |
+| `http_requests_total`                                                                                                                                                                                                                                                       | counter                      | `method`, `route` (matched pattern or `unmatched`), `status` (class) |
+| `http_request_duration_seconds`                                                                                                                                                                                                                                             | histogram                    | `method`, `route`                                                    |
+| `http_errors_total`                                                                                                                                                                                                                                                         | counter                      | `route`, `status` (5xx only)                                         |
+| `ws_connections_active` / `ws_connections_total` / `ws_disconnections_total`                                                                                                                                                                                                | gauge / counters             | —                                                                    |
+| `ws_ball_events_delivered_total`                                                                                                                                                                                                                                            | counter                      | —                                                                    |
+| `ball_delivery_latency_seconds`                                                                                                                                                                                                                                             | histogram                    | — (age of the ball at send: commit → client)                         |
+| `ws_replays_total`, `ws_replayed_balls_total`, `ws_sequence_gaps_total`, `ws_upgrade_rejections_total`                                                                                                                                                                      | counters                     | `code` (rejections)                                                  |
+| `simulator_running`, `simulator_paused`, `redis_publisher_up`, `redis_subscriber_up`, `ai_configured`, `push_configured`                                                                                                                                                    | gauges (0/1)                 | —                                                                    |
+| `commentary_jobs_pending`, `commentary_jobs_failed`, `commentary_jobs_total{outcome}`                                                                                                                                                                                       | gauges / counter             | —                                                                    |
+| `commentary_processing_seconds`                                                                                                                                                                                                                                             | histogram                    | —                                                                    |
+| `innings_summary_jobs_pending`, `innings_summary_jobs_failed`, `innings_summary_jobs_total{outcome}`, `innings_summary_latency_seconds`                                                                                                                                     | gauges / counter / histogram | —                                                                    |
+| `notification_jobs_pending`, `notification_jobs_failed`, `notification_jobs_enqueued_total{event_type}`, `notification_jobs_total{outcome}`, `push_notifications_sent_total{event_type}`, `push_subscriptions_registered_total`, `push_subscriptions_removed_total{reason}` | gauges / counters            | —                                                                    |
+| `moderation_messages_total{decision}`, `chat_messages_approved_total`, `chat_messages_rejected_total`, `chat_rate_limited_total`                                                                                                                                            | counters                     | —                                                                    |
+| `prediction_submissions_total`, `prediction_scoring_total{outcome}`, `predictions_pending`                                                                                                                                                                                  | counter / gauge              | —                                                                    |
+| `ai_requests_total{operation,provider,outcome}`, `ai_provider_failures_total{operation,provider}`, `ai_request_duration_seconds{operation,provider}`                                                                                                                        | counter / histogram          | —                                                                    |
+
+No secrets, user ids, emails or free-text values ever appear as labels.
+
+### WebSocket events added in Phase 7
+
+Published on the same `/ws` connection after the summary row commits:
+
+```json
+{
+  "type": "summary",
+  "matchId": "demo",
+  "summary": {
+    "id": "cuid",
+    "matchId": "demo",
+    "inningsId": "cuid",
+    "cycleNumber": 3,
+    "inningsNumber": 1,
+    "status": "COMPLETED",
+    "summary": "…",
+    "provider": "mock",
+    "model": "mock-rules-v1",
+    "generatedAt": "…",
+    "createdAt": "…"
+  }
+}
+```
+
+### Health additions (Phase 7)
+
+`GET /api/health` is unchanged: exactly `{ "status": "ok" }` (`503 { "status": "error" }` when the database is unreachable).
+`GET /api/health/ready` now also reports informational worker checks that never
+degrade readiness: `checks.commentaryWorker`, `checks.summaryWorker`,
+`checks.notificationWorker` (`"ok"` | `"disabled"`).

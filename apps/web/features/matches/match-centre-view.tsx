@@ -20,6 +20,7 @@ import { ConnectionStatusBadge, RealtimeTransportNote } from '@/features/matches
 import { PredictionPanel } from '@/features/predictions/prediction-panel';
 import { LeaderboardPreview } from '@/features/leaderboard/leaderboard-preview';
 import { ChatPanel } from '@/features/chat/chat-panel';
+import { InningsSummariesPanel } from '@/features/matches/innings-summaries-panel';
 import { fetchCommentaryHistory } from '@/services/companion.service';
 import { computeRunRate, formatOvers } from '@/lib/utils';
 
@@ -319,8 +320,26 @@ export function MatchCentreView() {
       void queryClient.invalidateQueries({ queryKey: ['prediction-state', matchId] });
       void queryClient.invalidateQueries({ queryKey: ['leaderboard', matchId] });
       void queryClient.invalidateQueries({ queryKey: ['commentary', matchId] });
+      void queryClient.invalidateQueries({ queryKey: ['summaries', matchId] });
     }
   }, [socket.lastSequence, queryClient, matchId]);
+
+  // Realtime AI innings summary events update the cached summaries instantly.
+  React.useEffect(() => {
+    for (const summary of Object.values(socket.summaries)) {
+      queryClient.setQueryData<{ summaries: (typeof summary)[] } | undefined>(
+        ['summaries', matchId, summary.cycleNumber],
+        (previous) => {
+          if (!previous) return previous;
+          const others = previous.summaries.filter((s) => s.inningsId !== summary.inningsId);
+          return {
+            ...previous,
+            summaries: [...others, summary].sort((a, b) => a.inningsNumber - b.inningsNumber),
+          };
+        },
+      );
+    }
+  }, [socket.summaries, queryClient, matchId]);
 
   // AI commentary: persisted lines + realtime socket events (keyed by sequence).
   const commentaryQuery = useQuery({
@@ -446,6 +465,8 @@ export function MatchCentreView() {
               <RealtimeTransportNote status={socket.status} />
             </CardContent>
           </Card>
+
+          <InningsSummariesPanel match={match} socketSummaries={socket.summaries} />
 
           <BallTimeline
             match={match}

@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { EmptyState, ErrorState } from '@/components/shared/states';
 import { PageSkeleton } from '@/components/shared/loading';
 import { ScoreLine, StatusBadge, TeamBadge } from '@/features/matches/match-bits';
+import { PwaInstallPrompt } from '@/components/pwa/pwa-install-prompt';
 import { formatDateTime } from '@/lib/utils';
 
 /** Demo / synthetic matches are clearly labelled so they are never mistaken for real fixtures. */
@@ -172,6 +173,9 @@ export function HomeView() {
           <span>{liveMatches.length} live now</span>
         </div>
       </section>
+
+      {/* PWA install prompt — only when the browser offers installation */}
+      <PwaInstallPrompt />
 
       {/* Featured match */}
       {featured && <FeaturedMatchCard match={featured} />}

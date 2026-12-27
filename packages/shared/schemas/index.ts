@@ -125,3 +125,58 @@ export const ballsQuerySchema = z.object({
 export const leaderboardQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
+
+// ── Profile (Phase 7) ────────────────────────────────────────────────────────
+
+export const updateProfileSchema = z.object({
+  name: nameSchema,
+});
+
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+
+// ── Push notifications (Phase 7) ─────────────────────────────────────────────
+
+/**
+ * Browser PushSubscription JSON (from `PushManager.subscribe().toJSON()`).
+ * The endpoint must be an HTTPS URL (or localhost for development).
+ */
+export const pushSubscriptionSchema = z.object({
+  endpoint: z
+    .string()
+    .trim()
+    .url('endpoint must be a valid URL')
+    .max(2048, 'endpoint is too long')
+    .refine(
+      (value) =>
+        /^https:\/\//i.test(value) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(value),
+      'endpoint must use https',
+    ),
+  keys: z.object({
+    p256dh: z.string().trim().min(16, 'p256dh key is invalid').max(255),
+    auth: z.string().trim().min(8, 'auth secret is invalid').max(255),
+  }),
+});
+
+export const pushSubscribeSchema = z.object({
+  subscription: pushSubscriptionSchema,
+  userAgent: z.string().trim().max(300).optional(),
+});
+
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z.string().trim().url().max(2048),
+});
+
+export const notificationPreferencesSchema = z
+  .object({
+    enabled: z.boolean(),
+    wickets: z.boolean(),
+    boundaries: z.boolean(),
+    overCompleted: z.boolean(),
+    matchCompleted: z.boolean(),
+    predictions: z.boolean(),
+    summaries: z.boolean(),
+  })
+  .partial()
+  .refine((value) => Object.keys(value).length > 0, 'At least one preference must be provided');
+
+export type NotificationPreferencesInput = z.infer<typeof notificationPreferencesSchema>;

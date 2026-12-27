@@ -10,12 +10,11 @@ import { RedisBallEventBus } from './websocket/websocket.publisher.js';
 import { createPrismaReplaySource } from './websocket/websocket.replay.js';
 import { setBallFeedServer } from './websocket/realtime.registry.js';
 import { onBallCommitted } from './websocket/ball-events.notifier.js';
-import { reconcilePendingPredictions } from './modules/predictions/scoring.service.js';
 import { ballEvent } from './websocket/websocket.protocol.js';
-import { getAIProvider } from './modules/ai/ai.registry.js';
-import { startCommentaryWorker } from './modules/ai-commentary/commentary.service.js';
 import { setRealtimeEventSink } from './websocket/realtime-events.notifier.js';
 import { closeRedisCommands } from './lib/redis-commands.js';
+import { configureOperationalState, DISABLED_WORKERS } from './lib/operational-state.js';
+import { startBackgroundWorkers, type BackgroundWorkers } from './workers.js';
 
 async function main(): Promise<void> {
   const env = getEnv();
@@ -48,18 +47,23 @@ async function main(): Promise<void> {
     void bus.publish(ball.matchId, ballEvent(ball));
   });
 
-  // Chat messages and AI commentary are published through the same Redis bus
-  // after their database commits.
+  // Chat messages, AI commentary and innings summaries are published through
+  // the same Redis bus after their database commits.
   setRealtimeEventSink((matchId, event) => {
     void bus.publish(matchId, event);
   });
 
-  // Asynchronous AI commentary outbox worker (never blocks ball delivery).
-  const commentaryWorker = startCommentaryWorker(prisma, {
-    provider: getAIProvider(),
-    intervalMs: env.COMMENTARY_WORKER_INTERVAL_MS,
-    maxAttempts: env.COMMENTARY_MAX_ATTEMPTS,
-  });
+  // ── Background workers (durable outboxes + reconciliation) ───────────────
+  // Set WORKERS_ENABLED=false on API-only instances when a dedicated worker
+  // process (`npm run start:worker`) is deployed. Workers are claim-safe, so
+  // running them in every API instance is also correct.
+  let workers: BackgroundWorkers | null = null;
+  if (env.WORKERS_ENABLED) {
+    workers = startBackgroundWorkers(prisma, env);
+    configureOperationalState({ workers: workers.status() });
+  } else {
+    logger.info('Background workers disabled in this process (WORKERS_ENABLED=false)');
+  }
 
   // Reflect Redis availability changes on the hub so clients can observe
   // DEGRADED and recovery.
@@ -67,27 +71,6 @@ async function main(): Promise<void> {
     ballFeed.hub.setDegraded(bus.isDegraded());
   }, 1000);
   degradeTimer.unref?.();
-
-  // Idempotent prediction reconciliation: recovers any PENDING prediction on
-  // an over that already completed (safety net — normal scoring happens in
-  // the ball transaction).
-  const reconcilePredictions = () => {
-    void reconcilePendingPredictions(prisma)
-      .then(({ scored, voided }) => {
-        if (scored > 0 || voided > 0) {
-          logger.info({ scored, voided }, 'Reconciled pending predictions');
-        }
-      })
-      .catch((err) => {
-        logger.warn({ err: (err as Error).message }, 'Prediction reconciliation failed');
-      });
-  };
-  reconcilePredictions();
-  const predictionReconcileTimer = setInterval(
-    reconcilePredictions,
-    env.PREDICTION_RECONCILE_INTERVAL_MS,
-  );
-  predictionReconcileTimer.unref?.();
 
   server.listen(env.PORT, () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'Krikbuzz API server listening');
@@ -111,9 +94,9 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down');
     clearInterval(degradeTimer);
-    clearInterval(predictionReconcileTimer);
+    workers?.stop();
+    configureOperationalState({ workers: DISABLED_WORKERS });
     unsubscribe();
-    commentaryWorker.stop();
     setRealtimeEventSink(null);
     const finish = () => {
       void disconnectPrisma().finally(() => process.exit(0));

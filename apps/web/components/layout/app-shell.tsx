@@ -9,17 +9,20 @@ import {
   House,
   LogIn,
   LogOut,
+  Bell,
   MessageSquare,
   Shield,
   Target,
   Trophy,
   UserPlus,
+  UserRound,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/hooks/use-auth';
 import { BrandMark } from '@/components/layout/brand';
 import { Button } from '@/components/ui/button';
+import { ConnectivityBanner } from '@/components/pwa/connectivity-banner';
 
 interface NavItem {
   href: string;
@@ -28,6 +31,8 @@ interface NavItem {
   icon: LucideIcon;
   adminOnly?: boolean;
   liveDot?: boolean;
+  /** Shown in the desktop sidebar for signed-in users only (kept out of the mobile bar). */
+  signedInOnly?: boolean;
 }
 
 const PRIMARY_NAV: NavItem[] = [
@@ -43,6 +48,16 @@ const PRIMARY_NAV: NavItem[] = [
   { href: '/leaderboard', label: 'Leaderboard', shortLabel: 'Ranks', icon: Trophy },
   { href: '/chat', label: 'Fan Chat', shortLabel: 'Chat', icon: MessageSquare },
   { href: '/ask', label: 'Ask the Match', shortLabel: 'Ask', icon: Bot },
+];
+
+const ACCOUNT_NAV: NavItem[] = [
+  {
+    href: '/profile',
+    label: 'Profile & alerts',
+    shortLabel: 'Profile',
+    icon: UserRound,
+    signedInOnly: true,
+  },
 ];
 
 const ADMIN_NAV: NavItem[] = [
@@ -128,7 +143,10 @@ function SidebarUserArea() {
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center gap-3 rounded-[10px] border border-border bg-surface-elevated/50 px-3 py-2.5">
+      <Link
+        href="/profile"
+        className="flex items-center gap-3 rounded-[10px] border border-border bg-surface-elevated/50 px-3 py-2.5 transition-colors hover:border-accent/40"
+      >
         <div
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-xs font-bold text-accent"
           aria-hidden="true"
@@ -138,10 +156,10 @@ function SidebarUserArea() {
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium text-foreground">{user.name}</p>
           <p className="truncate text-xs text-muted">
-            {user.role === 'ADMIN' ? 'Administrator' : 'Fan'}
+            {user.role === 'ADMIN' ? 'Administrator' : 'Fan'} · View profile
           </p>
         </div>
-      </div>
+      </Link>
       <Button
         variant="ghost"
         size="sm"
@@ -168,6 +186,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const navItems = React.useMemo(() => {
     if (user?.role === 'ADMIN') return [...PRIMARY_NAV, ...ADMIN_NAV];
     return PRIMARY_NAV;
+  }, [user]);
+
+  const sidebarItems = React.useMemo(() => {
+    const account = user ? ACCOUNT_NAV : [];
+    if (user?.role === 'ADMIN') return [...PRIMARY_NAV, ...account, ...ADMIN_NAV];
+    return [...PRIMARY_NAV, ...account];
   }, [user]);
 
   const skipLink = (
@@ -202,7 +226,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <p className="px-3 pb-2 text-[11px] font-semibold tracking-[0.14em] text-muted/70 uppercase">
             Match Centre
           </p>
-          {navItems.map((item) => (
+          {sidebarItems.map((item) => (
             <NavLink key={item.href} item={item} pathname={pathname} />
           ))}
         </nav>
@@ -227,12 +251,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2">
             {user ? (
               <>
-                <span className="hidden items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground sm:inline-flex">
+                <Link
+                  href="/profile#notifications"
+                  aria-label="Notification preferences"
+                  title="Notification preferences"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] border border-border bg-surface text-muted transition-colors hover:border-accent/50 hover:text-foreground"
+                >
+                  <Bell className="h-4 w-4" aria-hidden="true" />
+                </Link>
+                <Link
+                  href="/profile"
+                  className="hidden items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-accent/50 sm:inline-flex"
+                >
                   <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent/15 text-[10px] font-bold text-accent">
                     {user.name.slice(0, 2).toUpperCase()}
                   </span>
                   {user.name}
-                </span>
+                </Link>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -263,6 +298,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Content */}
         <main id="main-content" className="flex-1 px-4 pt-6 pb-28 sm:px-6 lg:px-8 lg:pb-10">
+          <ConnectivityBanner />
           {children}
         </main>
       </div>

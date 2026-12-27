@@ -32,7 +32,7 @@ type Listener = (matchId: string, event: RealtimeEvent) => void;
 
 function channelToMatchId(channel: string): string | null {
   const prefix = 'krikbuzz:match:';
-  for (const suffix of [':balls', ':chat', ':commentary']) {
+  for (const suffix of [':balls', ':chat', ':commentary', ':summary']) {
     if (channel.startsWith(prefix) && channel.endsWith(suffix)) {
       return channel.slice(prefix.length, channel.length - suffix.length);
     }
@@ -125,9 +125,12 @@ export class RedisBallEventBus implements BallEventBus {
         this.subscriber.pSubscribe(REDIS_CHANNELS.matchCommentaryPattern, (message, channel) => {
           this.handleMessage(message, channel);
         }),
+        this.subscriber.pSubscribe(REDIS_CHANNELS.matchSummaryPattern, (message, channel) => {
+          this.handleMessage(message, channel);
+        }),
       ]);
       this.subscriberReady = true;
-      log.info('Redis subscriber pattern-subscribed (balls, chat, commentary)');
+      log.info('Redis subscriber pattern-subscribed (balls, chat, commentary, summary)');
     } catch (err) {
       // Redis unavailable at boot must never stop the API server: the
       // simulator keeps persisting and clients recover via PostgreSQL.
@@ -163,7 +166,9 @@ export class RedisBallEventBus implements BallEventBus {
         ? REDIS_CHANNELS.matchBalls(matchId)
         : event.type === 'chat'
           ? REDIS_CHANNELS.matchChat(matchId)
-          : REDIS_CHANNELS.matchCommentary(matchId);
+          : event.type === 'commentary'
+            ? REDIS_CHANNELS.matchCommentary(matchId)
+            : REDIS_CHANNELS.matchSummary(matchId);
     try {
       await this.publisher.publish(channel, JSON.stringify(event));
     } catch (err) {

@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-async function signupViaUi(page: import('@playwright/test').Page, name: string, email: string) {
+async function signupViaUi(page: Page, name: string, email: string) {
   await page.goto('/signup');
   await page.getByLabel('Name').fill(name);
   await page.getByLabel('Email').fill(email);

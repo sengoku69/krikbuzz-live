@@ -49,6 +49,45 @@ const envSchema = z.object({
   COMMENTARY_WORKER_INTERVAL_MS: z.coerce.number().int().min(100).default(700),
   COMMENTARY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(4),
 
+  /** AI innings summary outbox worker (Phase 7). */
+  SUMMARY_WORKER_INTERVAL_MS: z.coerce.number().int().min(100).default(1000),
+  SUMMARY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(4),
+
+  /**
+   * Whether this process runs the background workers (commentary, innings
+   * summaries, push notifications). Set to "false" on API-only instances when
+   * a dedicated worker process (`npm run start:worker`) is deployed.
+   */
+  WORKERS_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false' && v !== '0'),
+  /** Health-check HTTP port for the standalone worker process (default 4100). */
+  WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).default(4100),
+
+  /** Web Push (VAPID). Leave keys empty to disable push without affecting the app. */
+  PUSH_VAPID_PUBLIC_KEY: z.string().optional().default(''),
+  PUSH_VAPID_PRIVATE_KEY: z.string().optional().default(''),
+  PUSH_VAPID_SUBJECT: z.string().optional().default('mailto:admin@krikbuzz.local'),
+  PUSH_WORKER_INTERVAL_MS: z.coerce.number().int().min(100).default(500),
+  /** Deliver a fan's own prediction score back as a push notification. */
+  PUSH_PREDICTION_RESULTS: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false' && v !== '0'),
+
+  /** Prometheus-style metrics endpoint at GET /api/metrics (optional bearer token). */
+  METRICS_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false' && v !== '0'),
+  METRICS_TOKEN: z.string().optional().default(''),
+
+  /** Express `trust proxy` setting (number of hops). Default 1 (single reverse proxy). */
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(1),
+  /** JSON request body size limit. */
+  JSON_BODY_LIMIT: z.string().default('100kb'),
+
   SIMULATION_INTERVAL_MS: z.coerce.number().int().min(500).default(3000),
   SIMULATOR_LOCK_KEY: z.coerce.number().int().min(1).max(2_147_483_647).default(727001),
   /** Set to "false" to stop the demo simulator from auto-starting (tests/CI). */

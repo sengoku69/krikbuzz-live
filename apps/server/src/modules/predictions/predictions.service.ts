@@ -9,6 +9,7 @@ import {
 } from '@krikbuzz/shared';
 import { Prisma, type PrismaClient } from '../../generated/prisma/client.js';
 import { getPrisma } from '../../lib/prisma.js';
+import { incCounter } from '../../lib/metrics.js';
 import { AppError } from '../../utils/errors.js';
 import { MAX_LEGAL_BALLS_PER_INNINGS, WICKETS_ALL_OUT } from '@krikbuzz/shared';
 import { toPredictionView, statsFromGroups } from './predictions.mapper.js';
@@ -266,6 +267,7 @@ export async function submitPrediction(
           status: 'PENDING',
         },
       });
+      incCounter('krikbuzz_prediction_submissions_total', 'Predictions accepted and persisted');
       return toPredictionView(created, innings.cycleNumber);
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {

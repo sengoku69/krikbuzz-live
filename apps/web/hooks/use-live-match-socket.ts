@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import type { BallEvent, ChatMessageView } from '@krikbuzz/shared';
+import type { BallEvent, ChatMessageView, InningsSummaryView } from '@krikbuzz/shared';
 import {
   acquireMatchSocket,
   type LiveConnectionStatus,
@@ -27,6 +27,8 @@ export interface LiveMatchSocketState {
   chat: ChatMessageView[];
   /** AI commentary received over the socket, keyed by ball sequence. */
   commentary: Record<number, string>;
+  /** AI innings summaries received over the socket, keyed by innings id. */
+  summaries: Record<string, InningsSummaryView>;
   /** Ask the socket to reconnect immediately (used on tab focus / online events). */
   reconnectNow: () => void;
 }
@@ -42,6 +44,7 @@ const INITIAL_SNAPSHOT: SocketSnapshot = {
   highWater: 0,
   chat: [],
   commentary: {},
+  summaries: {},
 };
 
 /**
@@ -96,6 +99,7 @@ export function useLiveMatchSocket(matchId: string, enabled = true): LiveMatchSo
     gapRecoveries: snapshot.gapRecoveries,
     chat: snapshot.chat,
     commentary: snapshot.commentary,
+    summaries: snapshot.summaries,
     reconnectNow,
   };
 }

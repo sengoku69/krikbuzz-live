@@ -16,6 +16,8 @@ import {
   scoreOverPredictions,
   voidPendingPredictionsAfter,
 } from '../predictions/scoring.service.js';
+import { enqueueInningsSummary } from '../ai-summary/summary.service.js';
+import { enqueueNotification } from '../notifications/notifications.service.js';
 
 const log = createModuleLogger('delivery');
 
@@ -386,6 +388,37 @@ export async function processDelivery(
         await voidPendingPredictionsAfter(tx, innings.id, outcome.overNumber, now);
       }
 
+      // ── Push notification outbox (same transaction as the ball) ──────────
+      // One durable job per notable delivery; the background worker resolves
+      // the message from persisted rows and dispatches asynchronously, so a
+      // failing push service can never block or roll back ball processing.
+      if (outcome.isWicket) {
+        await enqueueNotification(tx, {
+          eventType: 'WICKET',
+          matchId,
+          ballSequence: sequence,
+          dedupeKey: `ball:${matchId}:${sequence}:WICKET`,
+          payload: {},
+        });
+      } else if (outcome.isLegal && (outcome.battingRuns === 4 || outcome.battingRuns === 6)) {
+        await enqueueNotification(tx, {
+          eventType: 'BOUNDARY',
+          matchId,
+          ballSequence: sequence,
+          dedupeKey: `ball:${matchId}:${sequence}:BOUNDARY`,
+          payload: { runs: outcome.battingRuns },
+        });
+      }
+      if (outcome.overCompleted && !outcome.inningsCompleted) {
+        await enqueueNotification(tx, {
+          eventType: 'OVER_COMPLETED',
+          matchId,
+          ballSequence: sequence,
+          dedupeKey: `over:${matchId}:${cycleNumber}:${innings.inningsNumber}:${outcome.overNumber}`,
+          payload: {},
+        });
+      }
+
       // ── Innings / match cycle transitions ────────────────────────────────
       if (!outcome.inningsCompleted) {
         await tx.match.update({
@@ -402,8 +435,15 @@ export async function processDelivery(
           },
         });
       } else if (innings.inningsNumber === 1) {
-        // First innings done: start the second innings in the same cycle.
+        // First innings done: start the second innings in the same cycle and
+        // queue a durable AI innings summary (idempotent: one per innings row).
         await createInnings(tx, match, cycleNumber, 2, now);
+        await enqueueInningsSummary(tx, {
+          matchId,
+          inningsId: innings.id,
+          cycleNumber,
+          inningsNumber: 1,
+        });
         await tx.match.update({
           where: { id: matchId },
           data: {
@@ -460,6 +500,22 @@ export async function processDelivery(
         // Prepare the first innings of the new cycle so the scoreboard shows
         // openers and a bowler immediately.
         await createInnings(tx, match, nextCycle, 1, now);
+
+        // Queue the second innings summary (one per innings row, idempotent)
+        // and a match-completion push job — both inside the same transaction.
+        await enqueueInningsSummary(tx, {
+          matchId,
+          inningsId: innings.id,
+          cycleNumber,
+          inningsNumber: 2,
+        });
+        await enqueueNotification(tx, {
+          eventType: 'MATCH_COMPLETED',
+          matchId,
+          ballSequence: sequence,
+          dedupeKey: `match-complete:${matchId}:${cycleNumber}`,
+          payload: { cycle: cycleNumber },
+        });
 
         log.info(
           { matchId, cycle: nextCycle, result, sequence },

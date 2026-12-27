@@ -6,13 +6,19 @@ import {
   Bot,
   Database,
   Loader2,
+  Mic,
+  MicOff,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   User,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
+import { useVoiceInput, useVoiceOutput } from '@/hooks/use-voice';
 import { useLiveMatches } from '@/hooks/use-live-match';
 import { ApiError } from '@/services/api-client';
 import { askMatchQuestion } from '@/services/companion.service';
@@ -55,6 +61,7 @@ export function AskView() {
   const [error, setError] = React.useState<string | null>(null);
   const conversationRef = React.useRef<HTMLDivElement | null>(null);
   const idRef = React.useRef(0);
+  const voiceOutput = useVoiceOutput();
 
   React.useEffect(() => {
     const el = conversationRef.current;
@@ -73,6 +80,7 @@ export function AskView() {
     const history = entries.slice(-6).map((e) => ({ role: e.role, content: e.content }));
 
     try {
+      // Voice uses exactly the same grounded backend endpoint as typed input.
       const res = await askMatchQuestion(matchId, question, history);
       setEntries((prev) => [
         ...prev,
@@ -84,6 +92,8 @@ export function AskView() {
           sources: res.sources,
         },
       ]);
+      // Speak the grounded answer only when the fan has voice output enabled.
+      if (voiceOutput.supported && !voiceOutput.muted) voiceOutput.speak(res.answer);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'AI_RATE_LIMITED') {
         setError(
@@ -100,6 +110,17 @@ export function AskView() {
       setBusy(false);
     }
   };
+
+  const voiceInput = useVoiceInput({
+    onFinalTranscript: (transcript) => {
+      const text = transcript.trim();
+      if (!text) return;
+      setInput(text);
+      // Submit the spoken question through the same grounded Ask flow.
+      void ask(text);
+    },
+    disabled: busy || !isFan,
+  });
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -268,6 +289,39 @@ export function AskView() {
                     placeholder="Ask about the score, run rate, top scorer…"
                     className="h-10 min-w-0 flex-1 rounded-[10px] border border-border bg-surface-secondary px-3 text-sm text-foreground placeholder:text-muted/60 focus-visible:border-accent/70 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent/60 disabled:opacity-50"
                   />
+                  {voiceInput.state === 'listening' ? (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="destructive"
+                      onClick={voiceInput.stop}
+                      aria-label="Stop listening"
+                      data-testid="ask-voice-stop"
+                    >
+                      <Square className="h-4 w-4" aria-hidden="true" />
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="secondary"
+                      disabled={busy || !isFan || voiceInput.supported === false}
+                      onClick={voiceInput.start}
+                      aria-label="Ask by voice"
+                      title={
+                        voiceInput.supported
+                          ? 'Ask by voice (uses your microphone)'
+                          : 'Voice input is not supported in this browser'
+                      }
+                      data-testid="ask-voice"
+                    >
+                      {voiceInput.supported ? (
+                        <Mic className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <MicOff className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </Button>
+                  )}
                   <Button
                     type="submit"
                     size="icon"
@@ -282,10 +336,75 @@ export function AskView() {
                     )}
                   </Button>
                 </form>
-                <p className="flex items-center gap-1.5 text-[11px] text-muted">
-                  <ShieldCheck className="h-3 w-3 shrink-0 text-success" aria-hidden="true" />
-                  Answers use only stored match data · up to 10 questions per minute
-                </p>
+                {voiceInput.state === 'listening' && (
+                  <p
+                    className="flex items-center gap-2 rounded-[10px] border border-live/40 bg-live/10 px-3 py-2 text-xs text-live"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="ask-voice-listening"
+                  >
+                    <span
+                      className="animate-live-dot h-2 w-2 rounded-full bg-live"
+                      aria-hidden="true"
+                    />
+                    Listening… speak your question.
+                    {voiceInput.interim ? ` “${voiceInput.interim}”` : ''}
+                  </p>
+                )}
+                {voiceInput.message && (
+                  <p
+                    className="rounded-[10px] border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+                    role="status"
+                    data-testid="ask-voice-message"
+                  >
+                    {voiceInput.message}
+                  </p>
+                )}
+                {voiceInput.supported === false && (
+                  <p className="text-[11px] text-muted" data-testid="ask-voice-unsupported">
+                    Voice input is not supported in this browser — type your question instead.
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 text-[11px] text-muted">
+                    <ShieldCheck className="h-3 w-3 shrink-0 text-success" aria-hidden="true" />
+                    Answers use only stored match data · up to 10 questions per minute
+                  </p>
+                  {voiceOutput.supported && (
+                    <div className="flex items-center gap-1.5">
+                      {voiceOutput.speaking && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-[11px]"
+                          onClick={voiceOutput.stop}
+                          data-testid="ask-voice-stop-speaking"
+                        >
+                          <Square className="h-3 w-3" aria-hidden="true" />
+                          Stop reading
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-[11px]"
+                        aria-pressed={!voiceOutput.muted}
+                        onClick={() => voiceOutput.setMuted(!voiceOutput.muted)}
+                        data-testid="ask-voice-toggle"
+                        title={voiceOutput.muted ? 'Read answers aloud' : 'Mute spoken answers'}
+                      >
+                        {voiceOutput.muted ? (
+                          <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {voiceOutput.muted ? 'Voice answers off' : 'Voice answers on'}
+                      </Button>
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </CardContent>

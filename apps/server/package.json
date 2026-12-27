@@ -6,8 +6,10 @@
   "main": "./dist/server.js",
   "scripts": {
     "dev": "tsx watch --env-file=../../.env src/server.ts",
-    "build": "tsup src/server.ts --format esm --platform node --target node22 --sourcemap --clean --out-dir dist",
+    "dev:worker": "tsx watch --env-file=../../.env src/worker.ts",
+    "build": "tsup src/server.ts src/worker.ts --format esm --platform node --target node22 --sourcemap --clean --out-dir dist && tsup --config ../../tsup.seed.config.ts",
     "start": "node --env-file=../../.env dist/server.js",
+    "start:worker": "node --env-file=../../.env dist/worker.js",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -27,6 +29,7 @@
     "pino": "10.4.0",
     "pino-http": "11.0.0",
     "redis": "6.4.0",
+    "web-push": "4.0.0",
     "ws": "8.23.4",
     "zod": "4.6.7"
   },
@@ -38,6 +41,7 @@
     "@types/node": "22.20.8",
     "@types/pg": "8.23.1",
     "@types/supertest": "7.2.1",
+    "@types/web-push": "3.6.4",
     "@types/ws": "8.18.2",
     "pino-pretty": "13.2.0",
     "supertest": "7.3.2",

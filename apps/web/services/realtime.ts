@@ -6,17 +6,33 @@ import {
   type ChatMessageView,
   type ChatSocketEvent,
   type CommentarySocketEvent,
+  type InningsSummarySocketEvent,
+  type InningsSummaryView,
 } from '@krikbuzz/shared';
 
-/** WebSocket URL for the realtime ball feed. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/**
+ * WebSocket URL for the realtime ball feed.
+ *
+ * - `NEXT_PUBLIC_WS_URL` (e.g. `wss://api.example.com`) always wins — set it
+ *   when the API is served from a different origin than the web app.
+ * - On loopback hosts (local dev and Playwright e2e, where Next.js runs on
+ *   :3000 and the API on :4000 without a WebSocket proxy) the socket connects
+ *   to the API port directly.
+ * - Everywhere else (production behind a reverse proxy / load balancer) the
+ *   socket is same-origin: `wss://<host>/ws`, routed to the API by the proxy.
+ */
 export function getWsBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_WS_URL;
   if (configured) return configured.replace(/\/$/, '');
   if (typeof window === 'undefined') return 'ws://localhost:4000';
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  // The Next.js dev/start server proxies /api but not WebSocket upgrades, so
-  // the socket connects directly to the API server (default port 4000).
-  return `${protocol}//${window.location.hostname}:4000`;
+  const hostname = window.location.hostname;
+  if (LOOPBACK_HOSTS.has(hostname) && window.location.port !== '4000') {
+    return `${protocol}//${hostname}:4000`;
+  }
+  return `${protocol}//${window.location.host}`;
 }
 
 export function buildSocketUrl(matchId: string, since: number): string {
@@ -42,6 +58,8 @@ export interface SocketSnapshot {
   chat: ChatMessageView[];
   /** AI commentary received over the socket, keyed by ball sequence. */
   commentary: Record<number, string>;
+  /** AI innings summaries received over the socket, keyed by innings id. */
+  summaries: Record<string, InningsSummaryView>;
 }
 
 const MAX_DISPLAYED_BALLS = 200;
@@ -119,6 +137,7 @@ export class MatchSocketClient {
       highWater: stored ?? 0,
       chat: [],
       commentary: {},
+      summaries: {},
     };
   }
 
@@ -259,6 +278,10 @@ export class MatchSocketClient {
         this.handleCommentary(message as CommentarySocketEvent);
         return;
       }
+      case WS_EVENT_TYPES.summary: {
+        this.handleSummary(message as InningsSummarySocketEvent);
+        return;
+      }
       default:
         return;
     }
@@ -335,6 +358,24 @@ export class MatchSocketClient {
     if (this.snapshot.commentary[event.seq]) return;
     const commentary = { ...this.snapshot.commentary, [event.seq]: event.commentary.trim() };
     this.snapshot = { ...this.snapshot, commentary };
+    this.scheduleBallEmit(null);
+  }
+
+  private handleSummary(event: InningsSummarySocketEvent): void {
+    const summary = event?.summary;
+    if (
+      !summary ||
+      typeof summary.id !== 'string' ||
+      typeof summary.inningsId !== 'string' ||
+      typeof summary.summary !== 'string' ||
+      !summary.summary.trim()
+    ) {
+      return;
+    }
+    if (event.matchId !== this.matchId) return;
+    if (this.snapshot.summaries[summary.inningsId]?.status === 'COMPLETED') return;
+    const summaries = { ...this.snapshot.summaries, [summary.inningsId]: summary };
+    this.snapshot = { ...this.snapshot, summaries };
     this.scheduleBallEmit(null);
   }
 

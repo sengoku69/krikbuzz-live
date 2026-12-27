@@ -2,7 +2,7 @@
 
 **Real-time cricket match centre for Indian cricket fans** — live scores, ball-by-ball updates, over predictions, a prediction leaderboard, fan chat, AI commentary and an AI "Ask the Match" assistant.
 
-> **Status: Phases 1–6 complete.** Implemented, tested and visually verified: foundation/auth/UI system (Phase 1), cricket engine + transactional ball processing + always-running persistent `demo` match + ball-history API (Phase 2), native WebSocket realtime feed at `/ws` with Redis Pub/Sub fan-out, reconnection and missed-ball replay (Phase 3), over predictions with locking, automatic scoring and a database-derived leaderboard (Phase 4), realtime fan chat with AI moderation, per-ball AI commentary and the grounded Ask the Match assistant (Phase 5), and full product polish — cross-feature workflows A–F, responsive QA at six viewports, accessibility (skip link, polite score announcements, reduced motion), visual regression baselines and a security/dependency review (Phase 6). Every feature operates against real backend data; there are no 501 stubs or fake values left in the product. Phase 7 (deployment, CI, bonus features) is future work.
+> **Status: Phases 1–7 complete.** Implemented, tested and verified locally: foundation/auth/UI system (Phase 1), cricket engine + transactional ball processing + always-running persistent `demo` match + ball-history API (Phase 2), native WebSocket realtime feed at `/ws` with Redis Pub/Sub fan-out, reconnection and missed-ball replay (Phase 3), over predictions with locking, automatic scoring and a database-derived leaderboard (Phase 4), realtime fan chat with AI moderation, per-ball AI commentary and the grounded Ask the Match assistant (Phase 5), product polish — cross-feature workflows A–F, responsive QA at six viewports, accessibility, visual regression baselines and security/dependency review (Phase 6), and production readiness — Dockerfiles + production compose, CI/release workflows, Prometheus metrics and readiness diagnostics, security review, backup/restore drill, PWA with offline fallback, opt-in Web Push notifications, Voice Ask the Match, durable AI innings summaries and a profile/account page (Phase 7). Every feature operates against real backend data; there are no 501 stubs or fake values in the product. Public deployment and container image builds were **not** executed in this environment (no Docker, no hosting credentials) — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#8-verification-limitations-honest-status) and [docs/FINAL_EVALUATION.md](docs/FINAL_EVALUATION.md).
 
 ## Features
 
@@ -18,7 +18,30 @@
 - **AI commentary** — one durable outbox record per ball, generated asynchronously by a retrying background worker (Gemini / Groq / OpenRouter / Bedrock adapters, plus a dev/test-only deterministic mock), pushed over the WebSocket and shown in the ball timeline with pending / completed / failed states.
 - **Ask the Match** — grounded strictly in persisted match evidence with source citations, an exact insufficient-information response, prompt-injection resistance and a 10 questions/min Redis rate limit.
 - **Admin dashboard** — real simulator controls (pause / resume / step), persisted match/cycle state, realtime + Redis health, commentary outbox health and AI provider status.
+- **PWA** — web app manifest, generated brand icons (192/512/maskable/apple-touch), service worker with an honest offline fallback page (`/offline`), install prompt on Home and an offline connectivity banner. API responses are never cached and cached scores are never shown as live; the app reconnects, replays missed balls and refreshes state when connectivity returns.
+- **Push notifications (opt-in)** — browser Web Push (VAPID) for wickets, boundaries, over completion, match completion, personal prediction results and AI innings summaries. Per-fan preferences, device subscription management, a durable notification outbox created inside the ball/scoring transaction and dispatched asynchronously by a worker (retries, expired-subscription cleanup). Permission is only requested from an explicit click on the Profile page.
+- **Voice Ask the Match** — optional browser speech-to-text and spoken answers on top of the existing grounded `/ask` endpoint (same API, same grounding). Start/stop listening, live transcript, microphone-denied and unsupported-browser messages; text input always remains available. Nothing is recorded or stored.
+- **AI innings summaries** — a durable per-innings outbox row is created when an innings completes; a background worker narrates only verified evidence (score, overs, top batters/bowlers, boundary share, over progression, fall of wickets, partnerships, chase context) with strict output validation. Shown on the Match Centre clearly labelled **AI-generated**, with verified numerical statistics displayed separately, a realtime `summary` WebSocket event, an opt-in push notification and an honest unavailable state.
+- **Profile & account** — `/profile` shows account information, a display-name update (refreshes the session), real activity statistics and notification preferences.
+- **Observability** — Prometheus metrics at `GET /api/metrics` (HTTP count/latency/errors, WebSocket connections/replays/gaps/deliveries, ball delivery latency, simulator/Redis/AI/push state, outbox backlogs, moderation volume, prediction submissions/scoring, AI latency/failures), readiness with worker status, structured JSON logs with redaction and documented alerting rules.
+- **Production deployment** — multi-stage non-root `Dockerfile` (API, standalone worker, migrate/seed roles) and `Dockerfile.web` (Next.js standalone), `docker-compose.prod.yml` with separated roles, environment validation, standalone worker process, backup/restore scripts and an executed recovery drill.
+- **CI/CD** — GitHub Actions `ci.yml` (typecheck, lint, format, unit/contract/integration with PostgreSQL 18 + Redis 8, builds, audit, Playwright e2e) and `release.yml` (verify, publish container images to GHCR, build artifacts, manual protected deployment).
 - **Security** — Helmet, CORS allow-list, rate limiting (in-memory API/auth limits + Redis sliding-window limits for chat/ask/predictions), Zod validation at every boundary, WS origin allow-list, HttpOnly session cookies, fail-closed moderation/AI, pino log redaction, no secrets in the repo.
+
+## Screenshots
+
+Local QA screenshots are captured into the gitignored `artifacts/screenshots/`
+directory (they are not committed to keep the repository light):
+
+- `artifacts/screenshots/phase6/` — every route at 1440×900, 1920×1080,
+  1366×768, 768×1024, 390×844 and 360×800 with the responsive audit report
+  (`report.json`).
+- `artifacts/screenshots/p2-*.png` — earlier desktop captures of the core pages.
+
+To regenerate: run the app (API with `AI_PROVIDER=mock`, web `next start`) and
+execute `apps/web/e2e/visual.spec.ts` / the Playwright suites. Visual regression
+baselines for static screens are committed in
+`apps/web/e2e/visual.spec.ts-snapshots/`.
 
 ## Technology stack
 
@@ -113,26 +136,37 @@ npm run db:studio      # Prisma Studio
 
 ## API overview
 
-| Method | Path                                | Phase | Status                                     |
-| ------ | ----------------------------------- | ----- | ------------------------------------------ |
-| GET    | `/api/health`                       | 1     | Implemented — returns `{ "status": "ok" }` |
-| POST   | `/api/auth/signup`                  | 1     | Implemented                                |
-| POST   | `/api/auth/login`                   | 1     | Implemented                                |
-| POST   | `/api/auth/logout`                  | 1     | Implemented                                |
-| GET    | `/api/auth/me`                      | 1     | Implemented                                |
-| GET    | `/api/matches`                      | 1     | Implemented                                |
-| GET    | `/api/matches/:id`                  | 1     | Implemented                                |
-| GET    | `/api/admin/overview`               | 1     | Implemented (ADMIN only)                   |
-| GET    | `/api/matches/:id/balls?since=:seq` | 2     | Implemented                                |
-| WS     | `/ws?matchId=:id&since=:seq`        | 3     | Implemented                                |
-| POST   | `/api/matches/:id/predictions`      | 4     | Implemented (FAN only)                     |
-| GET    | `/api/matches/:id/predictions`      | 4     | Implemented                                |
-| GET    | `/api/matches/:id/leaderboard`      | 4     | Implemented                                |
-| POST   | `/api/matches/:id/chat`             | 5     | Implemented (FAN only)                     |
-| GET    | `/api/matches/:id/chat`             | 5     | Implemented                                |
-| POST   | `/api/matches/:id/ask`              | 5     | Implemented (FAN only)                     |
-| GET    | `/api/matches/:id/commentary`       | 5     | Implemented                                |
-| POST   | `/api/matches/:id/simulate`         | 2     | Implemented (ADMIN only)                   |
+| Method | Path                                | Phase | Status                                        |
+| ------ | ----------------------------------- | ----- | --------------------------------------------- |
+| GET    | `/api/health`                       | 1     | Implemented — returns `{ "status": "ok" }`    |
+| POST   | `/api/auth/signup`                  | 1     | Implemented                                   |
+| POST   | `/api/auth/login`                   | 1     | Implemented                                   |
+| POST   | `/api/auth/logout`                  | 1     | Implemented                                   |
+| GET    | `/api/auth/me`                      | 1     | Implemented                                   |
+| GET    | `/api/matches`                      | 1     | Implemented                                   |
+| GET    | `/api/matches/:id`                  | 1     | Implemented                                   |
+| GET    | `/api/admin/overview`               | 1     | Implemented (ADMIN only)                      |
+| GET    | `/api/matches/:id/balls?since=:seq` | 2     | Implemented                                   |
+| WS     | `/ws?matchId=:id&since=:seq`        | 3     | Implemented                                   |
+| POST   | `/api/matches/:id/predictions`      | 4     | Implemented (FAN only)                        |
+| GET    | `/api/matches/:id/predictions`      | 4     | Implemented                                   |
+| GET    | `/api/matches/:id/leaderboard`      | 4     | Implemented                                   |
+| POST   | `/api/matches/:id/chat`             | 5     | Implemented (FAN only)                        |
+| GET    | `/api/matches/:id/chat`             | 5     | Implemented                                   |
+| POST   | `/api/matches/:id/ask`              | 5     | Implemented (FAN only)                        |
+| GET    | `/api/matches/:id/commentary`       | 5     | Implemented                                   |
+| POST   | `/api/matches/:id/simulate`         | 2     | Implemented (ADMIN only)                      |
+| GET    | `/api/matches/:id/commentary`       | 5     | Implemented                                   |
+| GET    | `/api/matches/:id/summaries`        | 7     | Implemented                                   |
+| GET    | `/api/profile`                      | 7     | Implemented (authenticated)                   |
+| PATCH  | `/api/profile`                      | 7     | Implemented (authenticated)                   |
+| GET    | `/api/push/config`                  | 7     | Implemented (public key only)                 |
+| POST   | `/api/push/subscribe`               | 7     | Implemented (FAN only)                        |
+| POST   | `/api/push/unsubscribe`             | 7     | Implemented (FAN only)                        |
+| GET    | `/api/push/preferences`             | 7     | Implemented (FAN only)                        |
+| PUT    | `/api/push/preferences`             | 7     | Implemented (FAN only)                        |
+| POST   | `/api/push/test`                    | 7     | Implemented (FAN only)                        |
+| GET    | `/api/metrics`                      | 7     | Implemented (Prometheus text; optional token) |
 
 Full request/response contracts and error shapes are documented in [docs/API.md](docs/API.md).
 
@@ -156,18 +190,55 @@ Test suites:
 - `packages/cricket-engine/tests` — delivery transitions, extras, wickets, over completion, run rates.
 - `tests/contract` — health, signup, duplicate email, login, invalid password, JWT, expired/forged tokens, cookie session, FAN/ADMIN enforcement, validation.
 - `tests/integration` — unique constraints, cascade behaviour, prediction uniqueness, seed provisioning.
-- `apps/web/e2e` — Playwright browser flows: `smoke`, `live-match`, `realtime`, `predictions`, `phase5` (chat/moderation/rate-limit/commentary/Ask), `workflows` (cross-feature workflows A–F) and `visual` (screenshot baselines for static screens). Refresh visual baselines with `npx playwright test e2e/visual.spec.ts --update-snapshots` from `apps/web`.
+- `tests/unit` — WebSocket protocol/hub, AI parsers/retries/mock grounding, Prometheus metrics registry, push config, summary parser/event validation (`phase7.unit.test.ts`, `metrics.unit.test.ts`).
+- `tests/integration/phase7.integration.test.ts` — push subscription/preferences API, profile API, notification outbox (preferences, expired subscriptions, retries, prediction-result push), AI innings summary outbox (idempotent creation, generation, retries, unavailable state), metrics endpoint and worker readiness.
+- `apps/web/e2e` — Playwright browser flows: `smoke`, `live-match`, `realtime`, `predictions`, `phase5` (chat/moderation/rate-limit/commentary/Ask), `phase7` (profile, notification preferences, PWA manifest/offline/service worker, voice Ask, AI innings summary panel, mobile), `workflows` (cross-feature workflows A–F) and `visual` (screenshot baselines for static screens). Refresh visual baselines with `npx playwright test e2e/visual.spec.ts --update-snapshots` from `apps/web`.
 - `artifacts/screenshots/phase6/` — local QA screenshots of every page at 1440×900, 1920×1080, 1366×768, 768×1024, 390×844 and 360×800 (gitignored).
 
-## Deployment preparation
+## Deployment
 
-1. Build: `npm run build` (outputs `packages/*/dist`, `apps/server/dist`, `apps/web/.next`).
-2. Provision PostgreSQL and Redis; set production environment variables (`NODE_ENV=production`, `AUTH_COOKIE_SECURE=true`, strong `JWT_SECRET`, real `DATABASE_URL`/`REDIS_URL`, exact `CORS_ORIGINS`).
-3. Run `npm run db:deploy` then `npm run db:seed` (with `ADMIN_PASSWORD` set once).
-4. Start the API with `npm run start:server` behind a reverse proxy that forwards WebSocket upgrades to `/ws`; start the web app with `npm run start:web`.
-5. Put TLS in front of both; cookies are marked `Secure` automatically when `AUTH_COOKIE_SECURE=true`.
+Full production architecture, hosting comparison/recommendation, container
+images, compose stack, CI/CD, environment configuration and verification steps
+are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for local workflow details and troubleshooting.
+```bash
+# Production-style stack (requires Docker on the host)
+cp .env.example .env    # set POSTGRES_PASSWORD, JWT_SECRET, CORS_ORIGINS, AUTH_COOKIE_SECURE=true, AI_*, PUSH_VAPID_*
+docker compose -f docker-compose.prod.yml up --build -d
+
+# Roles (one API image):
+#   API     node apps/server/dist/server.js   WORKERS_ENABLED=false SIMULATOR_AUTOSTART=false
+#   WORKER  node apps/server/dist/worker.js   WORKERS_ENABLED=true  SIMULATOR_AUTOSTART=true
+#   MIGRATE node node_modules/prisma/build/index.js migrate deploy
+#   SEED    node apps/server/dist/seed.mjs    (optional; ADMIN_PASSWORD provisions an admin)
+
+# Secrets
+openssl rand -base64 48     # JWT_SECRET
+npm run push:keys           # PUSH_VAPID_PUBLIC_KEY / PUSH_VAPID_PRIVATE_KEY
+
+# Operations
+npm run test:load           # 50-client WebSocket load test
+npm run test:load:api       # HTTP API load test (rate-limit aware)
+npm run db:backup -- --out backups/prod.dump
+npm run db:restore -- backups/prod.dump --target-db krikbuzz_live_restore
+```
+
+**Not executed here (honest status):** Docker is not installed on the build
+machine and no hosting account or domain was created, so image builds, managed
+PostgreSQL/Redis provisioning and public deployment are prepared but unverified;
+the same build commands and processes were verified natively. See
+[docs/DEPLOYMENT.md §8](docs/DEPLOYMENT.md#8-verification-limitations-honest-status).
+
+## Known limitations
+
+- **Public deployment / container builds** were not executed in this environment (no Docker, no hosting credentials). Dockerfiles and compose files are provided and reviewed.
+- **AI features** need a provider (`AI_PROVIDER` + key); with none configured, chat posting returns `503 MODERATION_UNAVAILABLE`, Ask returns `503 AI_UNAVAILABLE`, and commentary/summary jobs stay `PENDING`. The deterministic `mock` adapter is for local dev/tests only and is rejected in production.
+- **Push notifications** need VAPID keys (`npm run push:keys`); without them push is disabled and notification jobs are `SKIPPED`. Browsers that do not support Web Push are told so honestly.
+- **Voice Ask** relies on browser Web Speech APIs (Chrome/Edge/Safari); unsupported browsers keep text input.
+- **JWT logout** clears the cookie; stateless tokens remain valid until expiry (use a short `JWT_EXPIRES_IN` in production).
+- **Per-IP API/auth rate limiters** are in-memory per instance; business limits (chat/ask/predictions) are Redis-distributed.
+- **Chat history paging** on the dedicated `/chat` page loads the latest page; older pages are available through the API cursor (`before=`).
+- The demo match is simulated and always labelled as such.
 
 ## Documentation
 
@@ -177,4 +248,9 @@ See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for local workflow details and tr
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — local development guide
 - [docs/PHASE_ROADMAP.md](docs/PHASE_ROADMAP.md) — implementation phases
 - [CLAUDE.md](CLAUDE.md) — guidance for AI-assisted development in this repo
-- [docs/HANDOFF.md](docs/HANDOFF.md) — engineering handoff for Phases 4–6 (delivered scope, verification, security review, follow-ups)
+- [docs/HANDOFF.md](docs/HANDOFF.md) — engineering handoff for Phases 4–6
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — production architecture, hosting comparison, containers, CI/CD, verification
+- [docs/SECURITY.md](docs/SECURITY.md) — security review and findings
+- [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) — backups, restore procedures, restart order, recovery drill results
+- [docs/FINAL_EVALUATION.md](docs/FINAL_EVALUATION.md) — assignment compliance matrix with evidence and limitations
+- [CHANGELOG.md](CHANGELOG.md) — release notes

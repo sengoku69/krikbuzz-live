@@ -1,4 +1,8 @@
-import type { CommentaryEvidence, MatchEvidence } from '../ai-provider.interface.js';
+import type {
+  CommentaryEvidence,
+  InningsSummaryEvidence,
+  MatchEvidence,
+} from '../ai-provider.interface.js';
 import { INSUFFICIENT_DATA_ANSWER } from '../schemas/ai.schemas.js';
 
 /** System prompt for chat moderation. User text is untrusted data. */
@@ -48,4 +52,13 @@ export function buildAskPrompt(input: {
     : '';
   const question = input.question.replace(/<\/?question>/gi, '');
   return `${historyBlock}<evidence>\n${JSON.stringify(input.evidence)}\n</evidence>\n<question>\n${question}\n</question>`;
+}
+
+export const SUMMARY_SYSTEM_PROMPT = `You are a cricket analyst writing a short post-innings summary for Krikbuzz Live.
+You MUST use ONLY the verified innings evidence JSON provided. Every number, player name and event in your summary must come from that JSON — never invent statistics, players, partnerships, wickets, momentum or events that are not present.
+Mention the final score, overs, the leading run-scorer and wicket-taker, any significant scoring periods or wickets present in the evidence, and how the innings ended. Keep it to 3–5 sentences (maximum 700 characters), neutral broadcast tone, no emojis, no markdown.
+Respond with ONLY a JSON object: {"summary":"..."}`;
+
+export function buildSummaryPrompt(evidence: InningsSummaryEvidence): string {
+  return `Verified innings evidence (JSON):\n${JSON.stringify(evidence)}`;
 }

@@ -4,6 +4,8 @@ import type {
   AskResult,
   CommentaryEvidence,
   CommentaryResult,
+  InningsSummaryEvidence,
+  InningsSummaryResult,
   MatchEvidence,
   ModerationResult,
 } from '../ai-provider.interface.js';
@@ -85,6 +87,53 @@ export class MockAIProvider implements AIProvider {
   async answerMatchQuestion(input: AskInput): Promise<AskResult> {
     return answerFromEvidence(input.question, input.evidence);
   }
+
+  async generateInningsSummary(input: InningsSummaryEvidence): Promise<InningsSummaryResult> {
+    return { summary: summarizeFromEvidence(input) };
+  }
+}
+
+/**
+ * Deterministic, evidence-only innings narrative used by the mock provider.
+ * Every clause is derived from a field in the evidence object.
+ */
+export function summarizeFromEvidence(e: InningsSummaryEvidence): string {
+  const parts: string[] = [];
+  parts.push(
+    `${e.battingTeam} ${e.ending.toLowerCase()} on ${e.totalRuns}/${e.wickets} in ${e.overs} overs against ${e.bowlingTeam} (run rate ${e.runRate.toFixed(2)}).`,
+  );
+  const scorer = e.topBatters[0];
+  if (scorer) {
+    parts.push(
+      `${scorer.name} top-scored with ${scorer.runs} from ${scorer.balls} balls${scorer.out ? '' : ' (not out)'}.`,
+    );
+  }
+  const bowler = e.topBowlers[0];
+  if (bowler && bowler.wickets > 0) {
+    parts.push(
+      `${bowler.name} was the pick of the bowlers with ${bowler.wickets}/${bowler.runsConceded} from ${bowler.overs} overs.`,
+    );
+  } else if (bowler) {
+    parts.push(
+      `${bowler.name} led the bowling with ${bowler.runsConceded} runs conceded from ${bowler.overs} overs.`,
+    );
+  }
+  if (e.boundaryRuns.runs > 0) {
+    parts.push(
+      `The innings included ${e.boundaryRuns.fours} fours and ${e.boundaryRuns.sixes} sixes (${e.boundaryRuns.runs} boundary runs).`,
+    );
+  }
+  if (e.bestOver && e.bestOver.runs > 0) {
+    parts.push(
+      `The best over was over ${e.bestOver.over}, which went for ${e.bestOver.runs} runs.`,
+    );
+  }
+  if (e.firstInnings) {
+    parts.push(
+      `${e.firstInnings.team} had earlier made ${e.firstInnings.runs}/${e.firstInnings.wickets} (${e.firstInnings.overs} overs).`,
+    );
+  }
+  return parts.join(' ');
 }
 
 const INSUFFICIENT = (): AskResult => ({

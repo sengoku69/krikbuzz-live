@@ -21,18 +21,27 @@ import { askRouter } from './modules/ask-match/ask.routes.js';
 import { commentaryRouter } from './modules/ai-commentary/commentary.routes.js';
 import { configureAI } from './modules/ai/ai.registry.js';
 import { configureRedisCommands } from './lib/redis-commands.js';
+import { configurePush } from './modules/notifications/notifications.config.js';
+import { configureOperationalState, DISABLED_WORKERS } from './lib/operational-state.js';
+import { metricsMiddleware } from './middleware/metrics.js';
+import { metricsRouter } from './modules/metrics/metrics.routes.js';
+import { profileRouter } from './modules/profile/profile.routes.js';
+import { pushRouter } from './modules/notifications/notifications.routes.js';
+import { summariesRouter } from './modules/ai-summary/summary.routes.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
 
 /** Builds the Express app. Exported separately from the HTTP server for testing. */
 export function createApp(env: Env = getEnv()): Express {
-  // Configure process-wide AI provider + Redis command connection for this app.
+  // Configure process-wide AI provider, push config and Redis command connection.
   configureAI(env);
+  configurePush(env);
+  configureOperationalState({ workers: DISABLED_WORKERS });
   configureRedisCommands(env.REDIS_URL || 'redis://localhost:6379');
 
   const app = express();
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', env.TRUST_PROXY);
 
   app.use(
     helmet({
@@ -55,8 +64,9 @@ export function createApp(env: Env = getEnv()): Express {
   );
 
   app.use(cookieParser());
-  app.use(express.json({ limit: '100kb' }));
+  app.use(express.json({ limit: env.JSON_BODY_LIMIT }));
   app.use(attachUser);
+  app.use(metricsMiddleware);
 
   if (env.NODE_ENV !== 'test') {
     const logger = getLogger();
@@ -75,6 +85,9 @@ export function createApp(env: Env = getEnv()): Express {
   app.use('/api', apiRateLimiter);
   app.use('/api/health/ready', readyRouter);
   app.use('/api/health', healthRouter);
+  app.use('/api/metrics', metricsRouter);
+  app.use('/api/profile', profileRouter);
+  app.use('/api/push', pushRouter);
   app.use('/api/auth', authRouter);
   // Live match routes (balls + admin simulate) are mounted before the generic
   // match routes so their path patterns take precedence.
@@ -84,6 +97,7 @@ export function createApp(env: Env = getEnv()): Express {
   app.use('/api/matches', chatRouter);
   app.use('/api/matches', askRouter);
   app.use('/api/matches', commentaryRouter);
+  app.use('/api/matches', summariesRouter);
   app.use('/api/matches', matchesRouter);
   app.use('/api/admin', adminRouter);
 

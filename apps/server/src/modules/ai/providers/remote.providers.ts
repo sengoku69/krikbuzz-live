@@ -13,20 +13,25 @@ import type {
   AskResult,
   CommentaryEvidence,
   CommentaryResult,
+  InningsSummaryEvidence,
+  InningsSummaryResult,
   ModerationResult,
 } from '../ai-provider.interface.js';
 import {
   ASK_SYSTEM_PROMPT,
   COMMENTARY_SYSTEM_PROMPT,
   MODERATION_SYSTEM_PROMPT,
+  SUMMARY_SYSTEM_PROMPT,
   buildAskPrompt,
   buildCommentaryPrompt,
   buildModerationPrompt,
+  buildSummaryPrompt,
 } from '../prompts/ai.prompts.js';
 import {
   parseAskOutput,
   parseCommentaryOutput,
   parseModerationOutput,
+  parseSummaryOutput,
 } from '../schemas/ai.schemas.js';
 
 export interface ProviderRuntimeConfig {
@@ -177,6 +182,18 @@ export class OpenAICompatibleProvider implements AIProvider {
       parseAskOutput,
     );
   }
+
+  generateInningsSummary(input: InningsSummaryEvidence): Promise<InningsSummaryResult> {
+    return runJsonJson(
+      this.cfg,
+      (m, s) => this.chat(m, s, 400, 0.3),
+      [
+        { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
+        { role: 'user', content: buildSummaryPrompt(input) },
+      ],
+      parseSummaryOutput,
+    );
+  }
 }
 
 /** Google Gemini (Generative Language API). */
@@ -248,6 +265,15 @@ export class GeminiProvider implements AIProvider {
       (_m, s) => this.generate(ASK_SYSTEM_PROMPT, buildAskPrompt(input), s, 320, 0.2),
       [],
       parseAskOutput,
+    );
+  }
+
+  generateInningsSummary(input: InningsSummaryEvidence): Promise<InningsSummaryResult> {
+    return runJsonJson(
+      this.cfg,
+      (_m, s) => this.generate(SUMMARY_SYSTEM_PROMPT, buildSummaryPrompt(input), s, 400, 0.3),
+      [],
+      parseSummaryOutput,
     );
   }
 }
@@ -406,6 +432,15 @@ export class BedrockProvider implements AIProvider {
       (_m, s) => this.converse(ASK_SYSTEM_PROMPT, buildAskPrompt(input), s, 320, 0.2),
       [],
       parseAskOutput,
+    );
+  }
+
+  generateInningsSummary(input: InningsSummaryEvidence): Promise<InningsSummaryResult> {
+    return runJsonJson(
+      this.cfg,
+      (_m, s) => this.converse(SUMMARY_SYSTEM_PROMPT, buildSummaryPrompt(input), s, 400, 0.3),
+      [],
+      parseSummaryOutput,
     );
   }
 }

@@ -145,6 +145,48 @@ export interface AskResult {
 }
 
 /**
+ * Structured, database-derived evidence for an AI innings summary. Every
+ * figure here is computed from persisted Innings/Ball rows; the model may
+ * only narrate these facts and must not invent anything else.
+ */
+export interface InningsSummaryEvidence {
+  matchId: string;
+  cycleNumber: number;
+  inningsNumber: number;
+  battingTeam: string;
+  bowlingTeam: string;
+  totalRuns: number;
+  wickets: number;
+  legalBalls: number;
+  overs: string;
+  runRate: number;
+  /** Target the chasing side was set (2nd innings only), from the 1st innings total. */
+  target: number | null;
+  /** How the innings ended, derived from persisted state (e.g. "All out", "Target reached", "Overs completed"). */
+  ending: string;
+  /** Team that batted first and their total (2nd innings only). */
+  firstInnings: { team: string; runs: number; wickets: number; overs: string } | null;
+  topBatters: EvidenceBatter[];
+  topBowlers: EvidenceBowler[];
+  boundaryRuns: { fours: number; sixes: number; runs: number; sharePercent: number };
+  fallOfWickets: Array<{ wicket: number; runs: number; over: string; batter: string }>;
+  overProgression: Array<{
+    over: number;
+    runs: number;
+    cumulativeRuns: number;
+    cumulativeWickets: number;
+  }>;
+  /** Highest-scoring over in this innings. */
+  bestOver: { over: number; runs: number } | null;
+  topPartnership: { runs: number; balls: number; batters: string[] } | null;
+  dotBalls: number;
+}
+
+export interface InningsSummaryResult {
+  summary: string;
+}
+
+/**
  * Provider-independent AI adapter. Implementations send structured prompts to
  * a model and return strictly validated results; failures throw `AIError`
  * subclasses so callers can apply fail-closed / retry policies.
@@ -155,4 +197,6 @@ export interface AIProvider {
   moderateMessage(input: { message: string }): Promise<ModerationResult>;
   generateCommentary(input: CommentaryEvidence): Promise<CommentaryResult>;
   answerMatchQuestion(input: AskInput): Promise<AskResult>;
+  /** Optional: providers that can narrate a completed innings from verified evidence. */
+  generateInningsSummary?(input: InningsSummaryEvidence): Promise<InningsSummaryResult>;
 }

@@ -15,8 +15,10 @@ import { getAIProvider } from '../ai/ai.registry.js';
 import type { CommentaryProvider, PrismaClient } from '../../generated/prisma/client.js';
 import { createModuleLogger } from '../../config/logger.js';
 import { getPrisma } from '../../lib/prisma.js';
+import { incCounter, observeSeconds } from '../../lib/metrics.js';
 import { NotFoundError } from '../../utils/errors.js';
 import { emitRealtimeEvent } from '../../websocket/realtime-events.notifier.js';
+import { withAIMetrics } from '../ai/ai-metrics.js';
 
 const log = createModuleLogger('ai-commentary');
 
@@ -217,7 +219,7 @@ export async function processPendingCommentary(
     },
     orderBy: { createdAt: 'asc' },
     take: limit,
-    select: { id: true, matchId: true, ballSequence: true, attempts: true },
+    select: { id: true, matchId: true, ballSequence: true, attempts: true, createdAt: true },
   });
 
   for (const job of due) {
@@ -237,7 +239,9 @@ export async function processPendingCommentary(
       const evidence = await buildCommentaryEvidence(prisma, job.matchId, job.ballSequence);
       if (!evidence)
         throw Object.assign(new Error('Ball evidence missing'), { code: 'EVIDENCE_MISSING' });
-      const generated = await provider.generateCommentary(evidence);
+      const generated = await withAIMetrics('commentary', provider.name, () =>
+        provider.generateCommentary(evidence),
+      );
       const text = generated.commentary.replace(/\s+/g, ' ').trim().slice(0, 500);
       if (text.length < 2)
         throw Object.assign(new Error('Empty commentary'), { code: 'EMPTY_COMMENTARY' });
@@ -256,6 +260,14 @@ export async function processPendingCommentary(
       });
       if (done.count === 1) {
         result.completed += 1;
+        incCounter('krikbuzz_commentary_jobs_total', 'Commentary outbox jobs by terminal outcome', {
+          outcome: 'completed',
+        });
+        observeSeconds(
+          'krikbuzz_commentary_processing_seconds',
+          'Time from ball commit to completed AI commentary',
+          Math.max(0, (now.getTime() - job.createdAt.getTime()) / 1000),
+        );
         const event: CommentarySocketEvent = {
           type: 'commentary',
           matchId: job.matchId,
@@ -289,6 +301,9 @@ export async function processPendingCommentary(
           },
         });
         result.failed += 1;
+        incCounter('krikbuzz_commentary_jobs_total', 'Commentary outbox jobs by terminal outcome', {
+          outcome: 'failed',
+        });
         log.warn(
           { jobId: job.id, matchId: job.matchId, seq: job.ballSequence, attempts, code },
           'Commentary job exhausted retries',

@@ -101,6 +101,34 @@ enum PredictionStatus {
   VOID
 }
 
+/// Durable outbox state for AI innings summary generation (one row per innings).
+enum InningsSummaryStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+/// Match events that can trigger a browser push notification.
+enum NotificationEventType {
+  WICKET
+  BOUNDARY
+  OVER_COMPLETED
+  MATCH_COMPLETED
+  PREDICTION_SCORED
+  INNINGS_SUMMARY
+}
+
+/// Durable outbox state for push notification dispatch.
+enum NotificationJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  /// Push is not configured or no fan is eligible — nothing to send.
+  SKIPPED
+  FAILED
+}
+
 // ── Identity ─────────────────────────────────────────────────────────────────
 
 model User {
@@ -114,6 +142,10 @@ model User {
 
   predictions  Prediction[]
   chatMessages ChatMessage[]
+
+  notificationPreference NotificationPreference?
+  pushSubscriptions      PushSubscription[]
+  notificationJobs       NotificationJob[]
 
   @@index([role])
   @@index([createdAt])
@@ -194,6 +226,8 @@ model Match {
   predictions  Prediction[]
   chatMessages ChatMessage[]
   commentary   Commentary[]
+  inningsSummaries InningsSummary[]
+  notificationJobs NotificationJob[]
 
   @@index([status])
   @@index([status, createdAt])
@@ -248,6 +282,7 @@ model Innings {
   bowler      Player? @relation("InningsBowler", fields: [bowlerId], references: [id], onDelete: SetNull)
   balls       Ball[]
   predictions Prediction[]
+  summary     InningsSummary?
 
   @@unique([matchId, cycleNumber, inningsNumber])
   @@index([matchId, cycleNumber])
@@ -370,4 +405,108 @@ model Commentary {
   @@unique([matchId, ballSequence])
   @@index([matchId, createdAt])
   @@index([generationStatus, nextRetryAt])
+}
+
+// ── Phase 7: push notifications & AI innings summaries ───────────────────────
+
+/// Per-user browser push notification preferences (opt-in consent is the
+/// existence of a PushSubscription; this row only narrows what is delivered).
+model NotificationPreference {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  enabled        Boolean  @default(true)
+  wickets        Boolean  @default(true)
+  boundaries     Boolean  @default(true)
+  overCompleted  Boolean  @default(false)
+  matchCompleted Boolean  @default(true)
+  predictions    Boolean  @default(true)
+  /** AI innings summaries (important AI-generated match updates). */
+  summaries      Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// A browser Web Push subscription (one per browser/device endpoint).
+/// The endpoint is unique so re-subscribing on the same device updates the
+/// existing row (and re-assigns ownership if a different fan logs in).
+model PushSubscription {
+  id              String    @id @default(cuid())
+  userId          String
+  endpoint        String    @unique @db.VarChar(2048)
+  p256dh          String    @db.VarChar(255)
+  auth            String    @db.VarChar(255)
+  userAgent       String?   @db.VarChar(300)
+  failureCount    Int       @default(0)
+  lastFailureAt   DateTime?
+  lastDeliveredAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Durable outbox for AI-generated innings summaries (one row per innings,
+/// created atomically when the innings completes; generated asynchronously).
+model InningsSummary {
+  id               String               @id @default(cuid())
+  matchId          String
+  /// One summary per innings row (identifies match + cycle + innings number).
+  inningsId        String               @unique
+  cycleNumber      Int
+  inningsNumber    Int
+  /// Generated summary text (empty while pending).
+  text             String               @db.VarChar(1500) @default("")
+  provider         CommentaryProvider   @default(TEMPLATE)
+  model            String?              @db.VarChar(120)
+  generationStatus InningsSummaryStatus @default(PENDING)
+  attempts         Int                  @default(0)
+  nextRetryAt      DateTime?
+  lastAttemptAt    DateTime?
+  lastErrorCode    String?              @db.VarChar(80)
+  processedAt      DateTime?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  match   Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  innings Innings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+
+  @@index([matchId, cycleNumber])
+  @@index([generationStatus, nextRetryAt])
+}
+
+/// Durable push-notification outbox. Jobs are created inside the same
+/// transaction as the event that triggers them (ball delivery, prediction
+/// scoring, innings summary) and dispatched asynchronously by a worker so a
+/// slow or failing push service can never block scoring or ball delivery.
+model NotificationJob {
+  id             String                 @id @default(cuid())
+  eventType      NotificationEventType
+  matchId        String
+  /// Ball that triggered the event (null for match/innings/prediction events).
+  ballSequence   Int?
+  /// Target fan for personal events (prediction result); null = broadcast to
+  /// every eligible subscriber of the match.
+  userId         String?
+  /// Idempotency key (e.g. `ball:demo:42:WICKET`) — enqueueing twice is a no-op.
+  dedupeKey      String?                @unique @db.VarChar(160)
+  /// Small JSON payload with ids/numbers; message text is resolved from DB rows.
+  payload        Json                   @default("{}")
+  status         NotificationJobStatus  @default(PENDING)
+  attempts       Int                    @default(0)
+  nextAttemptAt  DateTime?
+  lastErrorCode  String?                @db.VarChar(80)
+  processedAt    DateTime?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user  User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([matchId, createdAt])
+  @@index([userId, createdAt])
 }

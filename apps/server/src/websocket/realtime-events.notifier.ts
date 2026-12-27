@@ -1,6 +1,12 @@
-import type { BallSocketEvent, ChatSocketEvent, CommentarySocketEvent } from '@krikbuzz/shared';
+import type {
+  BallSocketEvent,
+  ChatSocketEvent,
+  CommentarySocketEvent,
+  InningsSummarySocketEvent,
+} from '@krikbuzz/shared';
 
-export type RealtimeServerEvent = BallSocketEvent | ChatSocketEvent | CommentarySocketEvent;
+export type RealtimeServerEvent =
+  BallSocketEvent | ChatSocketEvent | CommentarySocketEvent | InningsSummarySocketEvent;
 export type RealtimeEventSink = (matchId: string, event: RealtimeServerEvent) => void;
 
 let sink: RealtimeEventSink | null = null;

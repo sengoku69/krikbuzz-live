@@ -17,6 +17,14 @@ export const API_ROUTES = {
   chat: (id: string) => `/api/matches/${encodeURIComponent(id)}/chat`,
   ask: (id: string) => `/api/matches/${encodeURIComponent(id)}/ask`,
   simulate: (id: string) => `/api/matches/${encodeURIComponent(id)}/simulate`,
+  commentary: (id: string) => `/api/matches/${encodeURIComponent(id)}/commentary`,
+  summaries: (id: string) => `/api/matches/${encodeURIComponent(id)}/summaries`,
+  profile: '/api/profile',
+  pushConfig: '/api/push/config',
+  pushSubscribe: '/api/push/subscribe',
+  pushPreferences: '/api/push/preferences',
+  pushTest: '/api/push/test',
+  metrics: '/api/metrics',
 } as const;
 
 /** WebSocket event types (server → client unless noted). */
@@ -26,6 +34,8 @@ export const WS_EVENT_TYPES = {
   replay: 'replay',
   chat: 'chat',
   commentary: 'commentary',
+  /** AI innings summary published when a completed innings summary is generated. */
+  summary: 'summary',
   error: 'error',
   ping: 'ping',
   pong: 'pong',
@@ -50,10 +60,12 @@ export const REDIS_CHANNELS = {
   matchBalls: (matchId: string) => `krikbuzz:match:${matchId}:balls`,
   matchChat: (matchId: string) => `krikbuzz:match:${matchId}:chat`,
   matchCommentary: (matchId: string) => `krikbuzz:match:${matchId}:commentary`,
+  matchSummary: (matchId: string) => `krikbuzz:match:${matchId}:summary`,
   /** Pattern used by the subscriber connection to receive every match's ball channel. */
   matchBallsPattern: 'krikbuzz:match:*:balls',
   matchChatPattern: 'krikbuzz:match:*:chat',
   matchCommentaryPattern: 'krikbuzz:match:*:commentary',
+  matchSummaryPattern: 'krikbuzz:match:*:summary',
 } as const;
 
 /** Maximum URL length accepted on the WebSocket upgrade request. */

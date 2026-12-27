@@ -8,6 +8,7 @@ import { getPrisma } from '../../lib/prisma.js';
 import { consumeRateLimit } from '../../lib/redis-commands.js';
 import { RateLimitedError, ServiceUnavailableError } from '../../utils/errors.js';
 import { getAIProvider } from '../ai/ai.registry.js';
+import { withAIMetrics } from '../ai/ai-metrics.js';
 import { isInsufficientAnswer, INSUFFICIENT_DATA_ANSWER } from '../ai/schemas/ai.schemas.js';
 import { buildMatchEvidence, EVIDENCE_SOURCES } from './match-evidence.service.js';
 
@@ -48,11 +49,13 @@ export async function askMatch(
 
   let result;
   try {
-    result = await provider.answerMatchQuestion({
-      question: input.question,
-      evidence,
-      history: input.history,
-    });
+    result = await withAIMetrics('ask', provider.name, () =>
+      provider.answerMatchQuestion({
+        question: input.question,
+        evidence,
+        history: input.history,
+      }),
+    );
   } catch {
     throw new ServiceUnavailableError(
       'The AI assistant is temporarily unavailable. Please try again shortly.',

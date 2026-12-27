@@ -5,6 +5,7 @@ import type { BallFeedClient, HubOptions, HubStats } from './websocket.types.js'
 import { REPLAY_BATCH_SIZE } from './websocket.replay.js';
 import type { BallEventBus } from './websocket.publisher.js';
 import { createModuleLogger } from '../config/logger.js';
+import { incCounter, setGauge, observeSeconds } from '../lib/metrics.js';
 
 const log = createModuleLogger('realtime-hub');
 
@@ -71,6 +72,12 @@ export class BallFeedHub {
       this.byMatch.set(client.matchId, set);
     }
     set.add(client);
+    incCounter('krikbuzz_ws_connections_total', 'Total WebSocket connections accepted');
+    setGauge(
+      'krikbuzz_ws_connections_active',
+      'Currently connected WebSocket clients',
+      this.clients.size,
+    );
     // Start the sync on the client's ordered chain.
     client.syncing = true;
     client.chain = client.chain
@@ -87,12 +94,21 @@ export class BallFeedHub {
   }
 
   removeClient(client: BallFeedClient): void {
+    const wasActive = client.state !== 'closed';
     client.state = 'closed';
     this.clients.delete(client.id);
     const set = this.byMatch.get(client.matchId);
     if (set) {
       set.delete(client);
       if (set.size === 0) this.byMatch.delete(client.matchId);
+    }
+    if (wasActive) {
+      incCounter('krikbuzz_ws_disconnections_total', 'Total WebSocket disconnections');
+      setGauge(
+        'krikbuzz_ws_connections_active',
+        'Currently connected WebSocket clients',
+        this.clients.size,
+      );
     }
   }
 
@@ -182,6 +198,19 @@ export class BallFeedHub {
     if (ok) {
       client.lastSentSeq = event.seq;
       client.deliveredCount += 1;
+      incCounter(
+        'krikbuzz_ws_ball_events_delivered_total',
+        'Ball events sent to WebSocket clients',
+      );
+      const sentAt = Date.parse(event.ball.createdAt);
+      if (Number.isFinite(sentAt)) {
+        const ageSeconds = Math.max(0, (Date.now() - sentAt) / 1000);
+        observeSeconds(
+          'krikbuzz_ball_delivery_latency_seconds',
+          'Age of a ball when delivered to a WebSocket client (commit → send)',
+          ageSeconds,
+        );
+      }
     }
     return ok;
   }
@@ -235,11 +264,20 @@ export class BallFeedHub {
     if (pending > 0) {
       const from = client.lastSentSeq + 1;
       const to = highWater;
+      incCounter('krikbuzz_ws_replays_total', 'Number of missed-ball replays started');
       this.sendRaw(
         client,
         serialize({ type: 'replay', matchId: client.matchId, count: pending, from, to }),
       );
       const sent = await this.sendRange(client, client.lastSentSeq, highWater);
+      if (sent > 0) {
+        incCounter(
+          'krikbuzz_ws_replayed_balls_total',
+          'Total balls replayed from PostgreSQL to reconnecting clients',
+          undefined,
+          sent,
+        );
+      }
       log.info(
         { clientId: client.id, matchId: client.matchId, since: client.since, highWater, sent },
         'Replay completed',
@@ -324,6 +362,7 @@ export class BallFeedHub {
       // Sequence gap: recover the missing events from the database first.
       const gapFrom = client.lastSentSeq + 1;
       const gapTo = event.seq - 1;
+      incCounter('krikbuzz_ws_sequence_gaps_total', 'Sequence gaps detected on live delivery');
       log.warn(
         { clientId: client.id, matchId: client.matchId, expected: gapFrom, received: event.seq },
         'Sequence gap detected — recovering from database',

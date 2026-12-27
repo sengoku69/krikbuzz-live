@@ -5,6 +5,7 @@ import { getPrisma } from '../../lib/prisma.js';
 import { getRealtimeHub } from '../../websocket/realtime.registry.js';
 import { getSimulatorService } from '../simulator/simulator.registry.js';
 import { getSimulatorRuntime } from '../simulator/simulator.state.js';
+import { getOperationalState } from '../../lib/operational-state.js';
 
 export const readyRouter = Router();
 
@@ -38,12 +39,16 @@ readyRouter.get('/', async (_req, res) => {
         ? 'ok'
         : 'unavailable';
 
+  const workers = getOperationalState().workers;
   const checks = {
     database,
     redisPublisher,
     redisSubscriber,
     websocket,
     simulator: simulatorStatus,
+    commentaryWorker: workers.commentary,
+    summaryWorker: workers.summary,
+    notificationWorker: workers.notifications,
   } as const;
 
   // The simulator worker is intentionally single-leader across instances, so
