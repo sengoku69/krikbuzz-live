@@ -26,7 +26,7 @@ COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/cricket-engine/package.json packages/cricket-engine/package.json
-RUN npm ci --ignore-scripts
+RUN npm ci
 
 # ── build: compile everything the runtime needs ──────────────────────────────
 FROM deps AS build

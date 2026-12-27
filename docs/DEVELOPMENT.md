@@ -201,7 +201,7 @@ Contract tests live in `tests/contract` and verify the exact API shapes from `do
 
 ## Browser e2e, visual regression and screenshots
 
-`apps/web/e2e` contains Playwright specs: `smoke`, `live-match`, `realtime`, `predictions`, `phase5`, `workflows` (cross-feature workflows A–F with isolated per-run data; Workflow F provisions a throwaway admin via `npm run db:seed` with a random password) and `visual` (screenshot baselines in `e2e/visual.spec.ts-snapshots/`).
+`apps/web/e2e` contains Playwright specs: `smoke`, `live-match`, `realtime`, `predictions`, `phase5`, `phase7` (profile, notification preferences, PWA, voice Ask, innings summary panel, mobile), `workflows` (cross-feature workflows A–F with isolated per-run data; Workflow F provisions a throwaway admin via `npm run db:seed` with a random password) and `visual` (screenshot baselines in `e2e/visual.spec.ts-snapshots/`).
 
 ```bash
 # servers running; API started with AI_PROVIDER=mock REDIS_URL=redis://127.0.0.1:6379
@@ -209,6 +209,12 @@ npm run test:e2e
 # refresh visual baselines after an intentional UI change
 cd apps/web && npx playwright test e2e/visual.spec.ts --update-snapshots
 ```
+
+Visual-regression baselines are **platform-specific**: the committed files carry a
+`-win32` suffix (captured on Windows). On Linux CI the visual spec still renders
+and asserts every screen, but pixel comparison is skipped
+(`npm run test:e2e -- --ignore-snapshots`). To add Linux baselines, run
+`--update-snapshots` on a Linux machine and commit the `-linux` files.
 
 Responsive QA screenshots (all pages × six viewports) live in the gitignored `artifacts/screenshots/phase6/` directory.
 

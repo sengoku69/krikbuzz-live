@@ -126,10 +126,9 @@ jobs:
       REDIS_URL: redis://localhost:6379
       JWT_SECRET: ci-secret-that-is-at-least-32-characters-long
       CORS_ORIGINS: http://localhost:3000
+      # The e2e API runs with the deterministic mock AI adapter (development/
+      # test only — rejected in production). NODE_ENV is set on the API step.
       AI_PROVIDER: mock
-      NODE_ENV: development
-      # The e2e suite runs the API with the deterministic mock AI adapter
-      # (development/test only — rejected in production).
       BACKEND_URL: http://localhost:4000
     steps:
       - uses: actions/checkout@v4
@@ -162,6 +161,7 @@ jobs:
           node apps/server/dist/server.js > /tmp/api.log 2>&1 &
           echo $! > /tmp/api.pid
         env:
+          NODE_ENV: development
           AI_PROVIDER: mock
           PORT: 4000
           SIMULATOR_AUTOSTART: 'true'
@@ -187,7 +187,12 @@ jobs:
           exit 1
 
       - name: Run Playwright e2e (smoke, live match, realtime, predictions, Phase 5, Phase 7, workflows, visual)
-        run: npm run test:e2e
+        # Visual-regression baselines are platform-specific (committed for
+        # win32, see docs/DEVELOPMENT.md). On the Linux runner the visual spec
+        # still renders every screen and asserts visibility/content, but pixel
+        # comparison is skipped so cross-platform font rendering cannot fail CI.
+        run: ../../node_modules/.bin/playwright test --ignore-snapshots
+        working-directory: apps/web
         env:
           E2E_BASE_URL: http://localhost:3000
 
