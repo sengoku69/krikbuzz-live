@@ -5,6 +5,7 @@ import { getPrisma } from '../../lib/prisma.js';
 import { getRealtimeHub } from '../../websocket/realtime.registry.js';
 import { getSimulatorService } from '../simulator/simulator.registry.js';
 import { getSimulatorRuntime } from '../simulator/simulator.state.js';
+import { isSimulatorHeartbeatFresh, readSimulatorControl } from '../simulator/simulator.control.js';
 import { getOperationalState } from '../../lib/operational-state.js';
 
 export const readyRouter = Router();
@@ -31,13 +32,18 @@ readyRouter.get('/', async (_req, res) => {
 
   const simulator = getSimulatorService();
   const runtime = getSimulatorRuntime();
-  const simulatorStatus = !simulator
-    ? 'unavailable'
-    : runtime.paused
-      ? 'paused'
-      : runtime.running
-        ? 'ok'
-        : 'unavailable';
+  let simulatorStatus: 'ok' | 'paused' | 'unavailable';
+  if (simulator) {
+    simulatorStatus = runtime.paused ? 'paused' : runtime.running ? 'ok' : 'unavailable';
+  } else {
+    // API-only instance: the simulator runs in the dedicated worker process.
+    const control = await readSimulatorControl(getPrisma()).catch(() => null);
+    simulatorStatus = isSimulatorHeartbeatFresh(control)
+      ? control!.paused
+        ? 'paused'
+        : 'ok'
+      : 'unavailable';
+  }
 
   const workers = getOperationalState().workers;
   const checks = {

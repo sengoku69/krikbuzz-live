@@ -25,7 +25,8 @@ export interface AIConfig {
 
 const DEFAULTS: Record<Exclude<AIProviderName, 'mock'>, { model: string; baseUrl: string }> = {
   gemini: {
-    model: 'gemini-2.0-flash',
+    // gemini-2.0-flash has been shut down by Google; 2.5 Flash-Lite remains served.
+    model: 'gemini-2.5-flash-lite',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
   },
   groq: { model: 'llama-3.3-70b-versatile', baseUrl: 'https://api.groq.com/openai/v1' },

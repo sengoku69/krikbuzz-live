@@ -2,6 +2,7 @@ import type { MatchSummary } from '@krikbuzz/shared';
 import { LAST_SIX_LIMIT } from '@krikbuzz/shared';
 import { getPrisma } from '../../lib/prisma.js';
 import { NotFoundError } from '../../utils/errors.js';
+import { readSimulatorControl } from '../simulator/simulator.control.js';
 import { toMatchSummary } from './matches.mapper.js';
 import type { Player } from '../../generated/prisma/client.js';
 
@@ -51,12 +52,15 @@ async function loadMatchViewInput(match: {
 /** Lists all matches, live first, then upcoming, then completed. */
 export async function listMatches(): Promise<MatchSummary[]> {
   const prisma = getPrisma();
-  const rows = await prisma.match.findMany({ include: matchInclude });
+  const [rows, simulatorControl] = await Promise.all([
+    prisma.match.findMany({ include: matchInclude }),
+    readSimulatorControl(prisma).catch(() => null),
+  ]);
 
   const summaries = await Promise.all(
     rows.map(async (row) => {
       const viewInput = await loadMatchViewInput(row);
-      return toMatchSummary({ match: row, ...viewInput });
+      return toMatchSummary({ match: row, ...viewInput, simulatorControl });
     }),
   );
 
@@ -72,8 +76,11 @@ export async function getMatchById(id: string): Promise<MatchSummary> {
   const prisma = getPrisma();
   const row = await prisma.match.findUnique({ where: { id }, include: matchInclude });
   if (!row) throw new NotFoundError(`Match "${id}" not found`);
-  const viewInput = await loadMatchViewInput(row);
-  return toMatchSummary({ match: row, ...viewInput });
+  const [viewInput, simulatorControl] = await Promise.all([
+    loadMatchViewInput(row),
+    readSimulatorControl(prisma).catch(() => null),
+  ]);
+  return toMatchSummary({ match: row, ...viewInput, simulatorControl });
 }
 
 export { LAST_SIX_LIMIT };

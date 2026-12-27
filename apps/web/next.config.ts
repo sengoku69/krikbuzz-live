@@ -5,9 +5,10 @@ import type { NextConfig } from 'next';
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const monorepoRoot = path.join(dirname, '../..');
 
-// Where the Next.js server proxies /api/* requests (runtime for `next start`,
-// build-time for the standalone Docker image).
-const backendUrl = process.env.BACKEND_URL ?? 'http://localhost:4000';
+// The `/api/*` proxy is implemented in `app/api/[...path]/route.ts`, which
+// reads BACKEND_URL at request time so one built image works in every
+// environment. Next.js rewrites are intentionally not used for /api because
+// their destination is baked in at build time.
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
@@ -19,14 +20,6 @@ const nextConfig: NextConfig = {
     ? { output: 'standalone' as const, outputFileTracingRoot: monorepoRoot }
     : {}),
   transpilePackages: ['@krikbuzz/shared'],
-  async rewrites() {
-    return [
-      {
-        source: '/api/:path*',
-        destination: `${backendUrl}/api/:path*`,
-      },
-    ];
-  },
   async headers() {
     return [
       {

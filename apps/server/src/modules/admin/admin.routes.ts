@@ -4,6 +4,7 @@ import { asyncHandler } from '../../utils/http.js';
 import { requireAdmin } from '../../middleware/auth.js';
 import { getPrisma } from '../../lib/prisma.js';
 import { simulatorStateForMatch } from '../simulator/simulator.state.js';
+import { readSimulatorControl } from '../simulator/simulator.control.js';
 import { getRealtimeHub } from '../../websocket/realtime.registry.js';
 import { getAIProvider } from '../ai/ai.registry.js';
 import { getPushConfig, isPushAvailable } from '../notifications/notifications.config.js';
@@ -123,6 +124,7 @@ adminRouter.get(
     }
     const pushConfig = getPushConfig();
     const workers = getOperationalState().workers;
+    const simulatorControl = await readSimulatorControl(prisma).catch(() => null);
 
     const hub = getRealtimeHub();
     const hubStats = hub?.stats();
@@ -204,7 +206,7 @@ adminRouter.get(
               result: demo.result,
             }
           : null,
-        simulator: demo ? simulatorStateForMatch(demo) : null,
+        simulator: demo ? simulatorStateForMatch(demo, simulatorControl) : null,
       },
     });
   }),

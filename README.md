@@ -250,6 +250,8 @@ the same build commands and processes were verified natively. See
 - [CLAUDE.md](CLAUDE.md) — guidance for AI-assisted development in this repo
 - [docs/HANDOFF.md](docs/HANDOFF.md) — engineering handoff for Phases 4–6
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — production architecture, hosting comparison, containers, CI/CD, verification
+- [docs/PRODUCTION_RUNBOOK.md](docs/PRODUCTION_RUNBOOK.md) — Railway provisioning, environment checklist, migrations, smoke tests, backups, rollback and incident response
+- [.env.production.example](.env.production.example) — production environment variable template (placeholders only)
 - [docs/SECURITY.md](docs/SECURITY.md) — security review and findings
 - [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) — backups, restore procedures, restart order, recovery drill results
 - [docs/FINAL_EVALUATION.md](docs/FINAL_EVALUATION.md) — assignment compliance matrix with evidence and limitations

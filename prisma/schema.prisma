@@ -478,6 +478,19 @@ model InningsSummary {
   @@index([generationStatus, nextRetryAt])
 }
 
+/// Cross-process simulator control state (single row, id = "demo").
+/// The standalone worker writes its heartbeat; API instances write `paused`
+/// and increment `stepRequests` so admin controls work when the simulator runs
+/// in a different process from the API.
+model SimulatorState {
+  id           String    @id
+  paused       Boolean   @default(false)
+  stepRequests Int       @default(0)
+  intervalMs   Int       @default(3000)
+  heartbeatAt  DateTime?
+  updatedAt    DateTime  @updatedAt
+}
+
 /// Durable push-notification outbox. Jobs are created inside the same
 /// transaction as the event that triggers them (ball delivery, prediction
 /// scoring, innings summary) and dispatched asynchronously by a worker so a
