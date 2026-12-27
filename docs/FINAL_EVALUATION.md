@@ -179,6 +179,11 @@ machine and are **not** a capacity claim for production hosts.
 > on the live 3-second simulator under CPU contention from 6 parallel workers;
 > all three passed when re-run in isolation (14/14) and the Phase 7 spec passed
 > 8/8. This is test timing sensitivity, not a functional regression.
+> A later re-run of the full e2e suite on the same final build could not complete
+> because the local Chromium headless binary stopped launching on this machine
+> (even a direct `--dump-dom` invocation timed out; environment issue, not a
+> code change). The committed Phase 7 spec and the existing suite were last
+> verified green in the runs recorded above.
 
 ---
 
