@@ -1,6 +1,7 @@
 import { createClient, type RedisClientType } from 'redis';
-import { REDIS_CHANNELS, type BallSocketEvent } from '@krikbuzz/shared';
+import { REDIS_CHANNELS } from '@krikbuzz/shared';
 import { createModuleLogger } from '../config/logger.js';
+import { parseRealtimeEvent, type RealtimeEvent } from './websocket.protocol.js';
 
 const log = createModuleLogger('realtime-bus');
 
@@ -9,10 +10,10 @@ const log = createModuleLogger('realtime-bus');
  * implementation; unit tests can supply an in-memory double.
  */
 export interface BallEventBus {
-  /** Publishes a committed ball event for fan-out to all instances. */
-  publish(matchId: string, event: BallSocketEvent): Promise<void>;
-  /** Subscribes to all match ball channels; handler is invoked per event. */
-  subscribe(handler: (matchId: string, event: BallSocketEvent) => void): Promise<void>;
+  /** Publishes a committed realtime event (ball, chat or commentary) for fan-out. */
+  publish(matchId: string, event: RealtimeEvent): Promise<void>;
+  /** Subscribes to all match realtime channels; handler is invoked per event. */
+  subscribe(handler: (matchId: string, event: RealtimeEvent) => void): Promise<void>;
   isPublisherReady(): boolean;
   isSubscriberReady(): boolean;
   /** True when either connection is currently down. */
@@ -27,13 +28,16 @@ export interface RedisBusOptions {
   createClientFn?: typeof createClient;
 }
 
-type Listener = (matchId: string, event: BallSocketEvent) => void;
+type Listener = (matchId: string, event: RealtimeEvent) => void;
 
 function channelToMatchId(channel: string): string | null {
   const prefix = 'krikbuzz:match:';
-  const suffix = ':balls';
-  if (!channel.startsWith(prefix) || !channel.endsWith(suffix)) return null;
-  return channel.slice(prefix.length, channel.length - suffix.length);
+  for (const suffix of [':balls', ':chat', ':commentary']) {
+    if (channel.startsWith(prefix) && channel.endsWith(suffix)) {
+      return channel.slice(prefix.length, channel.length - suffix.length);
+    }
+  }
+  return null;
 }
 
 /**
@@ -111,11 +115,19 @@ export class RedisBallEventBus implements BallEventBus {
 
     try {
       await Promise.all([this.publisher.connect(), this.subscriber.connect()]);
-      await this.subscriber.pSubscribe(REDIS_CHANNELS.matchBallsPattern, (message, channel) => {
-        this.handleMessage(message, channel);
-      });
+      await Promise.all([
+        this.subscriber.pSubscribe(REDIS_CHANNELS.matchBallsPattern, (message, channel) => {
+          this.handleMessage(message, channel);
+        }),
+        this.subscriber.pSubscribe(REDIS_CHANNELS.matchChatPattern, (message, channel) => {
+          this.handleMessage(message, channel);
+        }),
+        this.subscriber.pSubscribe(REDIS_CHANNELS.matchCommentaryPattern, (message, channel) => {
+          this.handleMessage(message, channel);
+        }),
+      ]);
       this.subscriberReady = true;
-      log.info('Redis subscriber pattern-subscribed');
+      log.info('Redis subscriber pattern-subscribed (balls, chat, commentary)');
     } catch (err) {
       // Redis unavailable at boot must never stop the API server: the
       // simulator keeps persisting and clients recover via PostgreSQL.
@@ -133,24 +145,29 @@ export class RedisBallEventBus implements BallEventBus {
     if (!matchId) return;
     try {
       const parsed: unknown = JSON.parse(message);
-      if (!parsed || typeof parsed !== 'object') return;
-      const event = parsed as BallSocketEvent;
-      if (event.type !== 'ball' || typeof event.seq !== 'number') return;
+      const event = parseRealtimeEvent(parsed);
+      if (!event) return;
       this.handler?.(matchId, event);
     } catch {
-      log.warn({ channel }, 'Ignoring malformed Redis ball message');
+      log.warn({ channel }, 'Ignoring malformed Redis realtime message');
     }
   }
 
-  async publish(matchId: string, event: BallSocketEvent): Promise<void> {
+  async publish(matchId: string, event: RealtimeEvent): Promise<void> {
     if (!this.publisher || !this.publisherReady) {
-      log.debug({ matchId, seq: event.seq }, 'Redis publisher not ready — skipping publish');
+      log.debug({ matchId, type: event.type }, 'Redis publisher not ready — skipping publish');
       return;
     }
+    const channel =
+      event.type === 'ball'
+        ? REDIS_CHANNELS.matchBalls(matchId)
+        : event.type === 'chat'
+          ? REDIS_CHANNELS.matchChat(matchId)
+          : REDIS_CHANNELS.matchCommentary(matchId);
     try {
-      await this.publisher.publish(REDIS_CHANNELS.matchBalls(matchId), JSON.stringify(event));
+      await this.publisher.publish(channel, JSON.stringify(event));
     } catch (err) {
-      log.warn({ err: (err as Error).message, seq: event.seq }, 'Redis publish failed');
+      log.warn({ err: (err as Error).message, type: event.type }, 'Redis publish failed');
     }
   }
 

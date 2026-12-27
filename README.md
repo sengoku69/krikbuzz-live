@@ -2,7 +2,7 @@
 
 **Real-time cricket match centre for Indian cricket fans** — live scores, ball-by-ball updates, over predictions, a prediction leaderboard, fan chat, AI commentary and an AI "Ask the Match" assistant.
 
-> **Status: Phase 3 complete.** Phase 1 (foundation, auth, schema, UI system), Phase 2 (cricket engine, transactional ball processing, always-running persistent `demo` match, ball-history API) and Phase 3 (native WebSocket realtime feed at `/ws`, Redis Pub/Sub fan-out, reconnection with missed-ball replay, multi-instance support) are implemented and tested. Phase 4+ features (predictions, chat, AI) are architected for and shown in the UI as clearly labelled coming-soon states — they are never faked.
+> **Status: Phases 1–6 complete.** Implemented, tested and visually verified: foundation/auth/UI system (Phase 1), cricket engine + transactional ball processing + always-running persistent `demo` match + ball-history API (Phase 2), native WebSocket realtime feed at `/ws` with Redis Pub/Sub fan-out, reconnection and missed-ball replay (Phase 3), over predictions with locking, automatic scoring and a database-derived leaderboard (Phase 4), realtime fan chat with AI moderation, per-ball AI commentary and the grounded Ask the Match assistant (Phase 5), and full product polish — cross-feature workflows A–F, responsive QA at six viewports, accessibility (skip link, polite score announcements, reduced motion), visual regression baselines and a security/dependency review (Phase 6). Every feature operates against real backend data; there are no 501 stubs or fake values left in the product. Phase 7 (deployment, CI, bonus features) is future work.
 
 ## Features
 
@@ -13,7 +13,12 @@
 - **Cricket engine package** — pure, tested rules for legal balls, wides/no-balls, extras, wickets, over transitions and run rates.
 - **Always-running demo match** — ID `demo`, at least one persisted delivery every 3 seconds, continuous innings/cycle loop, PostgreSQL advisory lock for a single worker across instances.
 - **Realtime** — native WebSocket ball feed with `{ type: "ball", seq, ball }` events, Redis Pub/Sub fan-out across instances, missed-ball replay on reconnect, sequence gap recovery from PostgreSQL, duplicate suppression, heartbeats, and LIVE / SYNCING / RECONNECTING / DEGRADED / DISCONNECTED status in the UI.
-- **Security** — Helmet, CORS allow-list, rate limiting, Zod validation at every boundary, pino log redaction, no secrets in the repo.
+- **Over predictions & leaderboard** — next-unstarted-over predictions in buckets `0-5` / `6-10` / `11+`, one per fan per innings per over, server-side locking via the shared `Match` row lock, automatic idempotent scoring (10 exact / 3 adjacent / 0 otherwise, extras included), prediction history/statistics and a ranked leaderboard with competition ranking and tie-breakers.
+- **Fan chat** — Redis-distributed 5 messages / 10 s rate limit, fail-closed AI moderation (abusive content → HTTP 422, provider outage → 503), approved-only cursor-paginated history, live broadcast over the shared WebSocket.
+- **AI commentary** — one durable outbox record per ball, generated asynchronously by a retrying background worker (Gemini / Groq / OpenRouter / Bedrock adapters, plus a dev/test-only deterministic mock), pushed over the WebSocket and shown in the ball timeline with pending / completed / failed states.
+- **Ask the Match** — grounded strictly in persisted match evidence with source citations, an exact insufficient-information response, prompt-injection resistance and a 10 questions/min Redis rate limit.
+- **Admin dashboard** — real simulator controls (pause / resume / step), persisted match/cycle state, realtime + Redis health, commentary outbox health and AI provider status.
+- **Security** — Helmet, CORS allow-list, rate limiting (in-memory API/auth limits + Redis sliding-window limits for chat/ask/predictions), Zod validation at every boundary, WS origin allow-list, HttpOnly session cookies, fail-closed moderation/AI, pino log redaction, no secrets in the repo.
 
 ## Technology stack
 
@@ -58,14 +63,15 @@ cp .env.example .env    # then edit secrets and connection strings
 
 Copy `.env.example` to `.env` and set at least:
 
-| Variable                                  | Description                                                                   |
-| ----------------------------------------- | ----------------------------------------------------------------------------- |
-| `DATABASE_URL`                            | PostgreSQL connection string (keep in sync with `POSTGRES_*`)                 |
-| `JWT_SECRET`                              | Random secret, **at least 32 characters** (`openssl rand -base64 48`)         |
-| `CORS_ORIGINS`                            | Browser origins allowed with credentials, e.g. `http://localhost:3000`        |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD`          | Used by `npm run db:seed` to provision an admin. Leave password empty to skip |
-| `BACKEND_URL`                             | Target of the Next.js `/api` proxy (default `http://localhost:4000`)          |
-| `AI_PROVIDER` / `AI_API_KEY` / `AI_MODEL` | Optional AI configuration for Phase 5                                         |
+| Variable                                  | Description                                                                                                                                            |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`                            | PostgreSQL connection string (keep in sync with `POSTGRES_*`)                                                                                          |
+| `JWT_SECRET`                              | Random secret, **at least 32 characters** (`openssl rand -base64 48`)                                                                                  |
+| `CORS_ORIGINS`                            | Browser origins allowed with credentials, e.g. `http://localhost:3000`                                                                                 |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD`          | Used by `npm run db:seed` to provision an admin. Leave password empty to skip                                                                          |
+| `BACKEND_URL`                             | Target of the Next.js `/api` proxy (default `http://localhost:4000`)                                                                                   |
+| `AI_PROVIDER` / `AI_API_KEY` / `AI_MODEL` | Optional AI provider (`gemini`, `groq`, `openrouter`, `bedrock`, or dev/test-only `mock`). Leave empty to disable AI features without stopping the app |
+| `REDIS_URL`                               | Redis connection for WebSocket Pub/Sub and distributed chat/ask/prediction rate limits                                                                 |
 
 The server validates all variables at startup and fails with a readable message if any are missing.
 
@@ -102,7 +108,7 @@ npm run db:studio      # Prisma Studio
 | `npm test`                                | Shared + engine unit tests and root contract/integration tests |
 | `npm run test:contract`                   | API contract tests (Supertest)                                 |
 | `npm run test:integration`                | Database integration tests                                     |
-| `npm run test:e2e`                        | Playwright smoke tests (requires running servers)              |
+| `npm run test:e2e`                        | Playwright browser flows + visual regression (servers running) |
 | `npm run docker:up` / `docker:down`       | Start/stop PostgreSQL + Redis                                  |
 
 ## API overview
@@ -117,13 +123,16 @@ npm run db:studio      # Prisma Studio
 | GET    | `/api/matches`                      | 1     | Implemented                                |
 | GET    | `/api/matches/:id`                  | 1     | Implemented                                |
 | GET    | `/api/admin/overview`               | 1     | Implemented (ADMIN only)                   |
-| GET    | `/api/matches/:id/balls?since=:seq` | 2     | Reserved (501)                             |
-| WS     | `/ws?matchId=:id&since=:seq`        | 3     | Reserved                                   |
-| POST   | `/api/matches/:id/predictions`      | 4     | Reserved (501)                             |
-| GET    | `/api/matches/:id/leaderboard`      | 4     | Reserved (501)                             |
-| POST   | `/api/matches/:id/chat`             | 5     | Reserved (501)                             |
-| POST   | `/api/matches/:id/ask`              | 5     | Reserved (501)                             |
-| POST   | `/api/matches/:id/simulate`         | 2     | Reserved (501, ADMIN only)                 |
+| GET    | `/api/matches/:id/balls?since=:seq` | 2     | Implemented                                |
+| WS     | `/ws?matchId=:id&since=:seq`        | 3     | Implemented                                |
+| POST   | `/api/matches/:id/predictions`      | 4     | Implemented (FAN only)                     |
+| GET    | `/api/matches/:id/predictions`      | 4     | Implemented                                |
+| GET    | `/api/matches/:id/leaderboard`      | 4     | Implemented                                |
+| POST   | `/api/matches/:id/chat`             | 5     | Implemented (FAN only)                     |
+| GET    | `/api/matches/:id/chat`             | 5     | Implemented                                |
+| POST   | `/api/matches/:id/ask`              | 5     | Implemented (FAN only)                     |
+| GET    | `/api/matches/:id/commentary`       | 5     | Implemented                                |
+| POST   | `/api/matches/:id/simulate`         | 2     | Implemented (ADMIN only)                   |
 
 Full request/response contracts and error shapes are documented in [docs/API.md](docs/API.md).
 
@@ -136,8 +145,10 @@ $env:DATABASE_URL="postgresql://krikbuzz:<password>@localhost:5432/krikbuzz_live
 npm run db:deploy
 
 npm test                     # unit + contract + integration
-npm run test:e2e             # with API + web running
+npm run test:e2e             # with API + web running (start the API with AI_PROVIDER=mock for chat/ask/commentary flows)
 ```
+
+For the browser suites the API must run with the deterministic mock AI adapter (`AI_PROVIDER=mock REDIS_URL=redis://127.0.0.1:6379 npm run dev:server`; see `docs/DEVELOPMENT.md`). The admin workflow provisions a throwaway ADMIN through `npm run db:seed` with a random per-run password (no credentials are stored in the repo).
 
 Test suites:
 
@@ -145,7 +156,8 @@ Test suites:
 - `packages/cricket-engine/tests` — delivery transitions, extras, wickets, over completion, run rates.
 - `tests/contract` — health, signup, duplicate email, login, invalid password, JWT, expired/forged tokens, cookie session, FAN/ADMIN enforcement, validation.
 - `tests/integration` — unique constraints, cascade behaviour, prediction uniqueness, seed provisioning.
-- `apps/web/e2e` — browser smoke: home, signup/login/logout flow, invalid login error, coming-soon states, admin gating.
+- `apps/web/e2e` — Playwright browser flows: `smoke`, `live-match`, `realtime`, `predictions`, `phase5` (chat/moderation/rate-limit/commentary/Ask), `workflows` (cross-feature workflows A–F) and `visual` (screenshot baselines for static screens). Refresh visual baselines with `npx playwright test e2e/visual.spec.ts --update-snapshots` from `apps/web`.
+- `artifacts/screenshots/phase6/` — local QA screenshots of every page at 1440×900, 1920×1080, 1366×768, 768×1024, 390×844 and 360×800 (gitignored).
 
 ## Deployment preparation
 
@@ -165,3 +177,4 @@ See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for local workflow details and tr
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — local development guide
 - [docs/PHASE_ROADMAP.md](docs/PHASE_ROADMAP.md) — implementation phases
 - [CLAUDE.md](CLAUDE.md) — guidance for AI-assisted development in this repo
+- [docs/HANDOFF.md](docs/HANDOFF.md) — engineering handoff for Phases 4–6 (delivered scope, verification, security review, follow-ups)

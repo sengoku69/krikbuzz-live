@@ -170,12 +170,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return PRIMARY_NAV;
   }, [user]);
 
+  const skipLink = (
+    <a
+      href="#main-content"
+      className="sr-only rounded-[10px] bg-accent px-4 py-2 text-sm font-semibold text-accent-foreground focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50"
+    >
+      Skip to main content
+    </a>
+  );
+
   if (isAuthPage) {
-    return <main className="min-h-dvh">{children}</main>;
+    return (
+      <>
+        {skipLink}
+        <main id="main-content" className="min-h-dvh">
+          {children}
+        </main>
+      </>
+    );
   }
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-[1600px]">
+      {skipLink}
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[264px] flex-col border-r border-border bg-surface-secondary/80 backdrop-blur-xl lg:flex">
         <div className="flex h-16 items-center border-b border-border px-5">
@@ -245,7 +262,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Content */}
-        <main className="flex-1 px-4 pt-6 pb-28 sm:px-6 lg:px-8 lg:pb-10">{children}</main>
+        <main id="main-content" className="flex-1 px-4 pt-6 pb-28 sm:px-6 lg:px-8 lg:pb-10">
+          {children}
+        </main>
       </div>
 
       {/* Mobile bottom navigation */}
@@ -253,8 +272,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         aria-label="Mobile primary"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-surface-secondary/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
       >
-        <div className="grid grid-cols-6">
-          {PRIMARY_NAV.map((item) => {
+        <div
+          className={cn(
+            'grid',
+            navItems.length > PRIMARY_NAV.length ? 'grid-cols-7' : 'grid-cols-6',
+          )}
+        >
+          {navItems.map((item) => {
             const active = isActive(pathname, item.href);
             const Icon = item.icon;
             return (

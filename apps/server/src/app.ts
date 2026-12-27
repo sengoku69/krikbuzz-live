@@ -14,11 +14,21 @@ import { readyRouter } from './modules/health/ready.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { matchesRouter } from './modules/matches/matches.routes.js';
 import { liveMatchRouter } from './modules/matches/live.routes.js';
-import { matchFutureRouter } from './modules/matches/future.routes.js';
+import { predictionsRouter } from './modules/predictions/predictions.routes.js';
+import { leaderboardRouter } from './modules/leaderboard/leaderboard.routes.js';
+import { chatRouter } from './modules/chat/chat.routes.js';
+import { askRouter } from './modules/ask-match/ask.routes.js';
+import { commentaryRouter } from './modules/ai-commentary/commentary.routes.js';
+import { configureAI } from './modules/ai/ai.registry.js';
+import { configureRedisCommands } from './lib/redis-commands.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
 
 /** Builds the Express app. Exported separately from the HTTP server for testing. */
 export function createApp(env: Env = getEnv()): Express {
+  // Configure process-wide AI provider + Redis command connection for this app.
+  configureAI(env);
+  configureRedisCommands(env.REDIS_URL || 'redis://localhost:6379');
+
   const app = express();
 
   app.disable('x-powered-by');
@@ -69,7 +79,11 @@ export function createApp(env: Env = getEnv()): Express {
   // Live match routes (balls + admin simulate) are mounted before the generic
   // match routes so their path patterns take precedence.
   app.use('/api/matches', liveMatchRouter);
-  app.use('/api/matches', matchFutureRouter);
+  app.use('/api/matches', predictionsRouter);
+  app.use('/api/matches', leaderboardRouter);
+  app.use('/api/matches', chatRouter);
+  app.use('/api/matches', askRouter);
+  app.use('/api/matches', commentaryRouter);
   app.use('/api/matches', matchesRouter);
   app.use('/api/admin', adminRouter);
 

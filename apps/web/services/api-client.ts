@@ -4,18 +4,21 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: Array<{ path: string; message: string }>;
+  readonly retryAfterSeconds?: number;
 
   constructor(
     status: number,
     code: string,
     message: string,
     details?: Array<{ path: string; message: string }>,
+    retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -65,6 +68,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       errorBody?.error?.code ?? 'UNKNOWN_ERROR',
       errorBody?.error?.message ?? 'Request failed',
       errorBody?.error?.details,
+      errorBody?.error?.retryAfterSeconds,
     );
   }
 

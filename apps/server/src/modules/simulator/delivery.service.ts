@@ -12,6 +12,10 @@ import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { createModuleLogger } from '../../config/logger.js';
 import { ConflictError, NotFoundError } from '../../utils/errors.js';
 import { notifyBallCommitted } from '../../websocket/ball-events.notifier.js';
+import {
+  scoreOverPredictions,
+  voidPendingPredictionsAfter,
+} from '../predictions/scoring.service.js';
 
 const log = createModuleLogger('delivery');
 
@@ -126,6 +130,59 @@ async function createInnings(
       bowlerId: bowler.id,
       startedAt: now,
     },
+  });
+}
+
+/**
+ * Transitions an UPCOMING match to LIVE by creating the first cycle and
+ * innings before any ball is bowled. This opens the pre-first-ball window
+ * where fans can predict over 1. Idempotent: does nothing when the match has
+ * already started or a cycle/innings already exists.
+ */
+export async function startMatchIfNeeded(
+  prisma: PrismaClient,
+  matchId: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "Match" WHERE id = ${matchId} FOR UPDATE
+    `;
+    if (locked.length === 0) {
+      throw new NotFoundError(`Match "${matchId}" not found`);
+    }
+    const match = await tx.match.findUniqueOrThrow({ where: { id: matchId } });
+    if (match.status !== 'UPCOMING' && match.currentInnings > 0) return false;
+
+    const existingInnings = await tx.innings.findFirst({
+      where: { matchId, cycleNumber: match.cycleNumber, inningsNumber: 1 },
+      select: { id: true },
+    });
+    if (existingInnings) return false;
+
+    await tx.matchCycle.upsert({
+      where: { matchId_cycleNumber: { matchId, cycleNumber: match.cycleNumber } },
+      update: {},
+      create: {
+        matchId,
+        cycleNumber: match.cycleNumber,
+        status: 'IN_PROGRESS',
+        startedAt: now,
+      },
+    });
+    await createInnings(tx, match, match.cycleNumber, 1, now);
+    await tx.match.update({
+      where: { id: matchId },
+      data: {
+        status: 'LIVE',
+        currentInnings: 1,
+        currentScore: 0,
+        wickets: 0,
+        legalBalls: 0,
+        startedAt: match.startedAt ?? now,
+      },
+    });
+    return true;
   });
 }
 
@@ -251,6 +308,18 @@ export async function processDelivery(
         },
       });
 
+      // Durable AI commentary outbox entry — committed atomically with the ball.
+      // Generation happens asynchronously; AI failures never block delivery.
+      await tx.commentary.create({
+        data: {
+          matchId,
+          ballSequence: sequence,
+          text: '',
+          provider: 'TEMPLATE',
+          generationStatus: 'PENDING',
+        },
+      });
+
       // Update innings aggregates + strike/bowler state.
       const nextInningsData: Prisma.InningsUpdateInput = {
         totalRuns: outcome.state.totalRuns,
@@ -305,6 +374,17 @@ export async function processDelivery(
           bowler: nextBowlerId ? { connect: { id: nextBowlerId } } : { disconnect: true },
         },
       });
+
+      // ── Prediction scoring (same transaction as the ball) ────────────────
+      // An over completes on its 6th legal ball; an innings can also end
+      // mid-over (all out, target reached or the final delivery), in which
+      // case the partial over is scored from its persisted deliveries.
+      if (outcome.overCompleted || outcome.inningsCompleted) {
+        await scoreOverPredictions(tx, innings.id, outcome.overNumber, now);
+      }
+      if (outcome.inningsCompleted) {
+        await voidPendingPredictionsAfter(tx, innings.id, outcome.overNumber, now);
+      }
 
       // ── Innings / match cycle transitions ────────────────────────────────
       if (!outcome.inningsCompleted) {

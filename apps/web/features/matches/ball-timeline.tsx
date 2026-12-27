@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { History, ListTree } from 'lucide-react';
+import { Bot, History, ListTree } from 'lucide-react';
 import { describeBall, type BallEvent, type MatchSummary } from '@krikbuzz/shared';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -16,6 +16,10 @@ interface BallTimelineProps {
   hasOlder: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => void;
+  /** AI commentary keyed by ball sequence (persisted + realtime). */
+  commentary?: Record<number, string>;
+  /** Deliveries whose commentary generation failed (never shown as commentary). */
+  failedSequences?: number[];
 }
 
 /**
@@ -29,7 +33,11 @@ export function BallTimeline({
   hasOlder,
   loadingOlder,
   onLoadOlder,
+  commentary = {},
+  failedSequences = [],
 }: BallTimelineProps) {
+  const failedSet = React.useMemo(() => new Set(failedSequences), [failedSequences]);
+  const newestSequence = balls.length > 0 ? balls[balls.length - 1]!.sequence : 0;
   const inningsNumberById = React.useMemo(() => {
     const map = new Map<string, number>();
     for (const inn of match.innings) map.set(inn.id, inn.inningsNumber);
@@ -106,6 +114,30 @@ export function BallTimeline({
                     <BallDot ball={ball} index={i} />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm text-foreground">{describeBall(ball)}</p>
+                      {commentary[ball.sequence] ? (
+                        <p
+                          className="mt-0.5 flex items-start gap-1 text-xs leading-relaxed text-info"
+                          data-testid="commentary-line"
+                          data-seq={ball.sequence}
+                        >
+                          <Bot className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{commentary[ball.sequence]}</span>
+                        </p>
+                      ) : failedSet.has(ball.sequence) ? (
+                        <p
+                          className="mt-0.5 text-[11px] text-muted italic"
+                          data-testid="commentary-unavailable"
+                        >
+                          AI commentary unavailable for this delivery.
+                        </p>
+                      ) : ball.sequence >= newestSequence - 1 && ball.sequence > 0 ? (
+                        <p
+                          className="mt-0.5 text-[11px] text-muted italic"
+                          data-testid="commentary-pending"
+                        >
+                          AI commentary pending…
+                        </p>
+                      ) : null}
                       <p className="tabular font-mono text-[11px] text-muted">
                         seq #{ball.sequence}
                         {inningsNumber ? ` · innings ${inningsNumber}` : ''}

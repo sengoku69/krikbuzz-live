@@ -7,10 +7,16 @@ import type { MatchSummary } from '@krikbuzz/shared';
 import { useLiveMatches } from '@/hooks/use-live-match';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { EmptyState, ErrorState } from '@/components/shared/states';
 import { PageSkeleton } from '@/components/shared/loading';
 import { ScoreLine, StatusBadge, TeamBadge } from '@/features/matches/match-bits';
 import { formatDateTime } from '@/lib/utils';
+
+/** Demo / synthetic matches are clearly labelled so they are never mistaken for real fixtures. */
+function isSyntheticMatch(match: Pick<MatchSummary, 'id' | 'title'>): boolean {
+  return match.id.startsWith('demo') || /demo/i.test(match.title);
+}
 
 function inningsFor(match: MatchSummary, inningsNumber: number) {
   return match.innings.find((inn) => inn.inningsNumber === inningsNumber);
@@ -40,7 +46,10 @@ function FeaturedMatchCard({ match }: { match: MatchSummary }) {
           <h2 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
             {match.title}
           </h2>
-          {match.venue && <p className="mt-1 text-sm text-muted">{match.venue}</p>}
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            {match.venue && <p className="text-sm text-muted">{match.venue}</p>}
+            {isSyntheticMatch(match) && <Badge variant="info">Demo · simulated feed</Badge>}
+          </div>
         </div>
 
         <div className="space-y-3 rounded-[14px] border border-border bg-surface-secondary/60 p-4">
@@ -87,7 +96,10 @@ function MatchCard({ match }: { match: MatchSummary }) {
       className="group block rounded-[14px] border border-border bg-surface p-5 shadow-[var(--shadow-card)] transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/40"
     >
       <div className="mb-4 flex items-center justify-between gap-2">
-        <StatusBadge status={match.status} />
+        <span className="flex items-center gap-2">
+          <StatusBadge status={match.status} />
+          {isSyntheticMatch(match) && <Badge variant="info">Demo</Badge>}
+        </span>
         <span className="text-xs text-muted">{match.venue ?? 'Venue TBD'}</span>
       </div>
       <p className="mb-4 line-clamp-1 text-sm font-semibold text-foreground group-hover:text-accent">

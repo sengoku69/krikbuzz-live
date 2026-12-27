@@ -1,22 +1,14 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useQueryClient } from '@tanstack/react-query';
-import {
-  Activity,
-  Bot,
-  CircleDot,
-  Gauge,
-  MessageSquare,
-  RefreshCw,
-  Target,
-  Trophy,
-  Users,
-} from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Activity, Bot, CircleDot, Gauge, RefreshCw, Users } from 'lucide-react';
 import type { MatchSummary, MatchResult } from '@krikbuzz/shared';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { EmptyState, ErrorState } from '@/components/shared/states';
 import { PageSkeleton } from '@/components/shared/loading';
 import { StatusBadge, TeamBadge } from '@/features/matches/match-bits';
@@ -25,34 +17,11 @@ import { BallTimeline } from '@/features/matches/ball-timeline';
 import { useLiveMatch } from '@/hooks/use-live-match';
 import { useLiveMatchSocket } from '@/hooks/use-live-match-socket';
 import { ConnectionStatusBadge, RealtimeTransportNote } from '@/features/matches/realtime-status';
+import { PredictionPanel } from '@/features/predictions/prediction-panel';
+import { LeaderboardPreview } from '@/features/leaderboard/leaderboard-preview';
+import { ChatPanel } from '@/features/chat/chat-panel';
+import { fetchCommentaryHistory } from '@/services/companion.service';
 import { computeRunRate, formatOvers } from '@/lib/utils';
-
-function PlaceholderPanel({
-  icon: Icon,
-  title,
-  phase,
-  description,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  title: string;
-  phase: string;
-  description: string;
-}) {
-  return (
-    <Card className="border-dashed">
-      <CardHeader className="flex-row items-center justify-between gap-2">
-        <CardTitle className="flex items-center gap-2 text-sm">
-          <Icon className="h-4 w-4 text-muted" aria-hidden="true" />
-          {title}
-        </CardTitle>
-        <Badge variant="info">{phase}</Badge>
-      </CardHeader>
-      <CardContent>
-        <p className="text-sm leading-relaxed text-muted">{description}</p>
-      </CardContent>
-    </Card>
-  );
-}
 
 function resultText(result: MatchResult): string {
   switch (result) {
@@ -347,8 +316,50 @@ export function MatchCentreView() {
     if (socket.lastSequence > lastRefetchedSeq.current) {
       lastRefetchedSeq.current = socket.lastSequence;
       void queryClient.invalidateQueries({ queryKey: ['match', matchId] });
+      void queryClient.invalidateQueries({ queryKey: ['prediction-state', matchId] });
+      void queryClient.invalidateQueries({ queryKey: ['leaderboard', matchId] });
+      void queryClient.invalidateQueries({ queryKey: ['commentary', matchId] });
     }
   }, [socket.lastSequence, queryClient, matchId]);
+
+  // AI commentary: persisted lines + realtime socket events (keyed by sequence).
+  const commentaryQuery = useQuery({
+    queryKey: ['commentary', matchId],
+    queryFn: ({ signal }) => fetchCommentaryHistory(matchId, { limit: 50, signal }),
+    staleTime: 0,
+    retry: false,
+    refetchInterval: 15000,
+  });
+  const commentaryMap = React.useMemo(() => {
+    const map: Record<number, string> = {};
+    for (const c of commentaryQuery.data?.commentary ?? []) map[c.seq] = c.commentary;
+    for (const [seq, text] of Object.entries(socket.commentary)) map[Number(seq)] = text;
+    return map;
+  }, [commentaryQuery.data, socket.commentary]);
+
+  // Polite screen-reader announcement for score / wicket changes (not every tick).
+  const [announcement, setAnnouncement] = React.useState('');
+  const prevAnnouncementRef = React.useRef<{
+    seq: number;
+    wickets: number;
+    runs: number;
+  } | null>(null);
+  React.useEffect(() => {
+    if (!match) return;
+    const prev = prevAnnouncementRef.current;
+    if (prev && match.sequence !== prev.seq) {
+      setAnnouncement(
+        match.wickets > prev.wickets
+          ? `Wicket! ${match.currentScore}/${match.wickets} after ${formatOvers(match.legalBalls)} overs.`
+          : `Score ${match.currentScore}/${match.wickets} after ${formatOvers(match.legalBalls)} overs.`,
+      );
+    }
+    prevAnnouncementRef.current = {
+      seq: match.sequence,
+      wickets: match.wickets,
+      runs: match.currentScore,
+    };
+  }, [match]);
 
   if (isLoading) return <PageSkeleton />;
   if (isError && !match) {
@@ -371,10 +382,18 @@ export function MatchCentreView() {
 
   return (
     <div className="min-w-0 space-y-6">
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </p>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="space-y-1">
-          <p className="text-xs font-semibold tracking-[0.16em] text-accent uppercase">
+          <p className="flex flex-wrap items-center gap-2 text-xs font-semibold tracking-[0.16em] text-accent uppercase">
             Live Match Centre
+            {match.id === 'demo' && (
+              <Badge variant="info" className="tracking-normal normal-case">
+                Demo · simulated feed
+              </Badge>
+            )}
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
             {match.title}
@@ -434,35 +453,34 @@ export function MatchCentreView() {
             hasOlder={false}
             loadingOlder={false}
             onLoadOlder={() => undefined}
+            commentary={commentaryMap}
+            failedSequences={commentaryQuery.data?.failedSequences ?? []}
           />
         </div>
 
         {/* Contextual right column */}
         <div className="space-y-4">
-          <PlaceholderPanel
-            icon={Target}
-            title="Over prediction"
-            phase="Phase 4"
-            description="Predict whether the next over will score 0–5, 6–10 or 11+ runs. Predictions lock when the over begins."
-          />
-          <PlaceholderPanel
-            icon={Trophy}
-            title="Leaderboard preview"
-            phase="Phase 4"
-            description="Top predictors for this match will appear here once predictions go live."
-          />
-          <PlaceholderPanel
-            icon={MessageSquare}
-            title="Fan chat"
-            phase="Phase 5"
-            description="Real-time chat with fellow fans, moderated to keep the conversation friendly."
-          />
-          <PlaceholderPanel
-            icon={Bot}
-            title="Ask the Match"
-            phase="Phase 5"
-            description="Ask questions about the match and get answers grounded in the stored ball-by-ball data."
-          />
+          <PredictionPanel matchId={matchId} />
+          <LeaderboardPreview matchId={matchId} />
+          <ChatPanel matchId={matchId} compact />
+          <Card>
+            <CardHeader className="flex-row items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Bot className="h-4 w-4 text-accent" aria-hidden="true" />
+                Ask the Match
+              </CardTitle>
+              <Badge variant="accent">AI</Badge>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm leading-relaxed text-muted">
+                Ask about the score, run rate, top scorer or the last over — answered only from the
+                stored match data.
+              </p>
+              <Button asChild size="sm" variant="secondary" className="w-full">
+                <Link href="/ask">Open the match assistant</Link>
+              </Button>
+            </CardContent>
+          </Card>
         </div>
       </div>
     </div>

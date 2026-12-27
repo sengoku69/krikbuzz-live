@@ -2,11 +2,11 @@ import type {
   ExtraType,
   InningsStatus,
   MatchStatus,
-  ModerationStatus,
-  PredictionBucket,
+  PredictionStatus,
   Role,
   WicketType,
 } from '../constants/enums.js';
+import type { WirePredictionBucket } from '../constants/predictions.js';
 import type { MatchResult } from './cricket.js';
 
 export type {
@@ -181,10 +181,26 @@ export interface PongSocketEvent {
   ts: number;
 }
 
+/** Realtime chat event: only ever emitted for persisted, approved messages. */
+export interface ChatSocketEvent {
+  type: 'chat';
+  message: ChatMessageView;
+}
+
+/** Realtime AI commentary event, published after the commentary row commits. */
+export interface CommentarySocketEvent {
+  type: 'commentary';
+  matchId: string;
+  seq: number;
+  commentary: string;
+}
+
 export type BallFeedSocketEvent =
   | BallSocketEvent
   | SubscribedSocketEvent
   | ReplaySocketEvent
+  | ChatSocketEvent
+  | CommentarySocketEvent
   | ErrorSocketEvent
   | PingSocketEvent
   | PongSocketEvent;
@@ -231,59 +247,140 @@ export interface SimulateResponse {
   ball: BallEvent | null;
 }
 
-// ── Predictions ─────────────────────────────────────────────────────────────────────────────
+// ── Predictions ──────────────────────────────────────────────────────────────
 
 export interface PredictionView {
   id: string;
   matchId: string;
   userId: string;
+  inningsId: string | null;
+  cycleNumber: number | null;
+  /** Innings number the prediction targets (1 or 2). */
+  innings: number;
+  /** Target over number (1-based). */
+  over: number;
+  /** Aliases kept for DTO compatibility. */
   inningsNumber: number;
   overNumber: number;
-  bucket: PredictionBucket;
+  bucket: WirePredictionBucket;
+  status: PredictionStatus;
   points: number;
-  scoredAt: string | null;
+  /** Actual runs scored in the target over (null until scored). */
+  actualRuns: number | null;
+  /** Actual bucket for the target over (null until scored). */
+  actualBucket: WirePredictionBucket | null;
   submittedAt: string;
+  scoredAt: string | null;
 }
 
-export interface PredictionsResponse {
+export interface PredictionStats {
+  /** All submitted predictions (pending + scored). */
+  totalPredictions: number;
+  scoredPredictions: number;
+  pendingPredictions: number;
+  exactPredictions: number;
+  adjacentPredictions: number;
+  incorrectPredictions: number;
+  totalPoints: number;
+  /** Exact / scored × 100 (one decimal). 0 when nothing is scored yet. */
+  accuracy: number;
+}
+
+export type PredictionWindowStatus =
+  'OPEN' | 'NOT_STARTED' | 'INNINGS_COMPLETE' | 'NO_ACTIVE_INNINGS';
+
+export interface PredictionWindowState {
+  open: boolean;
+  status: PredictionWindowStatus;
+  reason: string | null;
+}
+
+export interface PredictionTarget {
+  inningsId: string;
+  inningsNumber: number;
+  cycleNumber: number;
+  /** Next over that has not yet started (1-based). */
+  nextOver: number;
+  /** Latest over with at least one delivery (0 before the first ball). */
+  currentOver: number;
+  score: number;
+  wickets: number;
+  legalBalls: number;
+}
+
+export interface PredictionStateResponse {
   matchId: string;
+  matchStatus: MatchStatus;
+  window: PredictionWindowState;
+  target: PredictionTarget | null;
   predictions: PredictionView[];
+  stats: PredictionStats;
 }
 
-// ── Leaderboard ───────────────────────────────────────────────────────────────────────────
+export interface SubmitPredictionResponse {
+  prediction: PredictionView;
+}
+
+// ── Leaderboard ──────────────────────────────────────────────────────────────
 
 export interface LeaderboardEntry {
   rank: number;
   userId: string;
   name: string;
   points: number;
-  predictions: number;
-  exactHits: number;
-  adjacentHits: number;
+  exactPredictions: number;
+  adjacentPredictions: number;
+  totalPredictions: number;
 }
 
 export interface LeaderboardResponse {
   matchId: string;
-  entries: LeaderboardEntry[];
+  leaderboard: LeaderboardEntry[];
+  generatedAt: string;
 }
 
 // ── Chat ─────────────────────────────────────────────────────────────────────
 
+/** Public chat message view (approved messages only; no private user data). */
 export interface ChatMessageView {
   id: string;
   matchId: string;
-  userId: string;
-  userName: string;
+  user: { id: string; name: string };
   message: string;
-  moderationStatus: ModerationStatus;
   createdAt: string;
 }
 
 export interface ChatResponse {
+  matchId: string;
   messages: ChatMessageView[];
+  /** Cursor to pass as `?before=` for the next (older) page, or null. */
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+/** Commentary line for a delivery. */
+export interface CommentaryView {
+  id: string;
+  matchId: string;
+  seq: number;
+  commentary: string;
+  provider: string;
+  createdAt: string;
+}
+
+export interface CommentaryHistoryResponse {
+  matchId: string;
+  commentary: CommentaryView[];
+  /** Deliveries whose commentary generation exhausted retries (never shown as commentary). */
+  failedSequences?: number[];
 }
 
 // ── Ask the Match ────────────────────────────────────────────────────────────
+
+export interface AskHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
 
 export interface AskMatchResponse {
   matchId: string;
@@ -300,5 +397,6 @@ export interface ApiErrorBody {
     code: string;
     message: string;
     details?: Array<{ path: string; message: string }>;
+    retryAfterSeconds?: number;
   };
 }

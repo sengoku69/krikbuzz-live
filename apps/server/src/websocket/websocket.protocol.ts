@@ -1,6 +1,9 @@
 import type {
   BallEvent,
   BallSocketEvent,
+  ChatMessageView,
+  ChatSocketEvent,
+  CommentarySocketEvent,
   ErrorSocketEvent,
   PingSocketEvent,
   PongSocketEvent,
@@ -44,8 +47,45 @@ export function pongEvent(): PongSocketEvent {
   return { type: 'pong', ts: Date.now() };
 }
 
+export function chatEvent(message: ChatMessageView): ChatSocketEvent {
+  return { type: 'chat', message };
+}
+
+export function commentaryEvent(
+  matchId: string,
+  seq: number,
+  commentary: string,
+): CommentarySocketEvent {
+  return { type: 'commentary', matchId, seq, commentary };
+}
+
 export function serialize(message: unknown): string {
   return JSON.stringify(message);
+}
+
+export type RealtimeEvent = BallSocketEvent | ChatSocketEvent | CommentarySocketEvent;
+
+/** Validates a realtime event received from Redis (ball, chat or commentary). */
+export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === 'ball') return parseBallEvent(raw);
+  if (obj.type === 'chat') {
+    const msg = obj.message as Record<string, unknown> | undefined;
+    if (!msg || typeof msg !== 'object') return null;
+    if (typeof msg.id !== 'string' || typeof msg.message !== 'string') return null;
+    if (typeof msg.matchId !== 'string') return null;
+    const user = msg.user as Record<string, unknown> | undefined;
+    if (!user || typeof user.id !== 'string' || typeof user.name !== 'string') return null;
+    return obj as unknown as ChatSocketEvent;
+  }
+  if (obj.type === 'commentary') {
+    if (typeof obj.matchId !== 'string') return null;
+    if (typeof obj.seq !== 'number' || !Number.isInteger(obj.seq) || obj.seq < 1) return null;
+    if (typeof obj.commentary !== 'string' || obj.commentary.trim().length === 0) return null;
+    return obj as unknown as CommentarySocketEvent;
+  }
+  return null;
 }
 
 /**

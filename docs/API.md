@@ -163,7 +163,7 @@ Requires `ADMIN` role. Response `200`:
 
 Errors: `401 UNAUTHORIZED`, `403 FORBIDDEN` for FAN.
 
-## Reserved for later phases (contract fixed, currently `501 NOT_IMPLEMENTED`)
+## Reserved for later phases (contract fixed, currently `501 NOT_IMPLEMENTED`) — chat & ask are implemented in Phase 5 below
 
 These routes are already mounted at their final paths and enforce authentication/roles, but honestly return `501 { "error": { "code": "NOT_IMPLEMENTED", "message": "... planned for Phase N ..." } }` until implemented.
 
@@ -213,36 +213,134 @@ Native WebSocket (not Socket.IO). On connect, replays balls with `seq > since`, 
 
 `seq` is strictly increasing per match. Other event types: `subscribed`, `error`, `pong`.
 
-### `POST /api/matches/:id/predictions` — Phase 4
+## Predictions and leaderboard (Phase 4 — implemented)
 
-Requires authentication (FAN or ADMIN). Request:
+### `POST /api/matches/:id/predictions`
+
+Requires authentication and the `FAN` role (`401` anonymous, `403` ADMIN). The user identity always comes from the session/JWT — `userId` and `points` in the body are ignored.
+
+Request body (exact field names):
 
 ```json
-{ "inningsNumber": 1, "overNumber": 3, "bucket": "SIX_TO_TEN" }
+{ "innings": 1, "over": 10, "bucket": "6-10" }
 ```
 
-Buckets: `ZERO_TO_FIVE` (0–5), `SIX_TO_TEN` (6–10), `ELEVEN_PLUS` (11+). One prediction per user per over; predictions lock when the over begins; locked/duplicate submissions return `409`. Scoring after the over: exact bucket 10 points, adjacent bucket 3 points, otherwise 0.
+Buckets (wire values): `"0-5"`, `"6-10"`, `"11+"`. En-dash forms (`"0–5"`) are normalised to the same buckets.
 
-### `GET /api/matches/:id/leaderboard` — Phase 4
+**Timing rules**
 
-Public. Response:
+- A fan can only predict the **next unstarted over** of the **current active innings**.
+- An over starts with its first persisted delivery — including a wide or no-ball (the next over is derived from persisted `Ball.overNumber`, not `legalBalls / 6`).
+- Predictions lock when that first ball commits. The prediction transaction and ball-processing transaction take the same `SELECT ... FOR UPDATE` row lock on the match, so submission and the first ball are strictly serialised.
+- One prediction per user per innings per over (database unique constraint `(userId, inningsId, overNumber)`); duplicate submissions never overwrite the original.
+
+Successful response `201`:
+
+```json
+{
+  "prediction": {
+    "id": "...",
+    "matchId": "demo",
+    "inningsId": "...",
+    "cycleNumber": 1,
+    "innings": 1,
+    "over": 10,
+    "inningsNumber": 1,
+    "overNumber": 10,
+    "bucket": "6-10",
+    "status": "PENDING",
+    "points": 0,
+    "actualRuns": null,
+    "actualBucket": null,
+    "submittedAt": "...",
+    "scoredAt": null
+  }
+}
+```
+
+Errors:
+
+| HTTP | Code                        | When                                                                                          |
+| ---- | --------------------------- | --------------------------------------------------------------------------------------------- |
+| 400  | `VALIDATION_ERROR`          | Malformed body / missing fields                                                               |
+| 401  | `UNAUTHORIZED`              | No valid token or cookie                                                                      |
+| 403  | `FORBIDDEN`                 | ADMIN or other non-FAN role                                                                   |
+| 404  | `MATCH_NOT_FOUND`           | Unknown match                                                                                 |
+| 409  | `PREDICTION_WINDOW_CLOSED`  | Match not started / not live / innings finished                                               |
+| 409  | `INNINGS_NOT_ACTIVE`        | Requested innings is not the current active innings                                           |
+| 409  | `PREDICTION_LOCKED`         | Target over has already started                                                               |
+| 409  | `PREDICTION_ALREADY_EXISTS` | User already predicted this innings/over                                                      |
+| 422  | `INVALID_PREDICTION`        | Invalid bucket, non-positive innings/over, or a future over other than the next unstarted one |
+| 429  | `RATE_LIMITED`              | Prediction submission rate limit (120/min per IP)                                             |
+
+**Scoring** (automatic, transactional with the ball that completes the over):
+
+- Actual over runs = sum of `totalRuns` of every persisted delivery in that innings/over (batter runs, wide/no-ball penalties, byes, leg-byes).
+- The over is scored when its 6th legal ball is bowled **or** the innings ends earlier (all out, target reached, final delivery) — the partial final over is scored from its deliveries.
+- Exact bucket **10 points**; adjacent bucket **3 points** (`0–5 ↔ 6–10 ↔ 11+`); non-adjacent **0**.
+- Status transitions `PENDING → SCORED` exactly once (conditional update inside the transaction). Pending predictions for overs that are never bowled because the innings ended are marked `VOID` (0 points). A periodic idempotent reconciliation re-scores any pending prediction attached to an already-completed over.
+- History is preserved across innings and repeated demo cycles.
+
+### `GET /api/matches/:id/predictions`
+
+Requires authentication. Returns the user's prediction state for the match:
 
 ```json
 {
   "matchId": "demo",
-  "entries": [
+  "matchStatus": "LIVE",
+  "window": { "open": true, "status": "OPEN", "reason": null },
+  "target": {
+    "inningsId": "...",
+    "inningsNumber": 1,
+    "cycleNumber": 1,
+    "currentOver": 9,
+    "nextOver": 10,
+    "score": 85,
+    "wickets": 2,
+    "legalBalls": 54
+  },
+  "predictions": ["PredictionView, newest first, max 200"],
+  "stats": {
+    "totalPredictions": 3,
+    "scoredPredictions": 2,
+    "pendingPredictions": 1,
+    "exactPredictions": 1,
+    "adjacentPredictions": 1,
+    "incorrectPredictions": 0,
+    "totalPoints": 13,
+    "accuracy": 50
+  }
+}
+```
+
+`window.status` is one of `OPEN`, `NOT_STARTED`, `INNINGS_COMPLETE`, `NO_ACTIVE_INNINGS`. Accuracy = exact ÷ scored × 100 (pending excluded; 0 when nothing is scored).
+
+### `GET /api/matches/:id/leaderboard`
+
+Public. Aggregates `SCORED` predictions across **all innings and cycles** of the match.
+
+```json
+{
+  "matchId": "demo",
+  "leaderboard": [
     {
       "rank": 1,
       "userId": "...",
       "name": "Demo User",
       "points": 23,
-      "predictions": 4,
-      "exactHits": 2,
-      "adjacentHits": 1
+      "exactPredictions": 2,
+      "adjacentPredictions": 1,
+      "totalPredictions": 4
     }
-  ]
+  ],
+  "generatedAt": "2026-01-01T00:00:00.000Z"
 }
 ```
+
+- `totalPredictions` counts scored predictions (pending/void excluded).
+- Ranking: points desc → exact desc → adjacent desc → earliest achievement of the tied score → `userId` ascending (deterministic). Standard competition ranking (1, 1, 3).
+- Only public fields are returned (no email/password/auth data). `404 MATCH_NOT_FOUND` for an unknown match.
 
 ### `POST /api/matches/:id/chat` — Phase 5
 
@@ -469,4 +567,133 @@ Readiness diagnostics (no credentials exposed):
 
 ### `GET /api/admin/overview` realtime fields
 
-`overview.realtime` now reports `{ connectedClients, subscribedClients, websocketEnabled, redisConnected, degraded }`.
+`overview.realtime` reports `{ connectedClients, subscribedClients, websocketEnabled, redisPublisherReady, redisSubscriberReady, redisConnected, degraded }`. The admin overview also includes `overview.commentary` (`counts: { pending, processing, completed, failed }`, `oldestOpen`, `lastFailure`, `lastCompleted`) and `overview.ai` (`{ configured, provider, model }`). All values are read live from the database, WebSocket hub and AI registry — nothing is hardcoded.
+
+## Fan chat, AI commentary and Ask the Match (Phase 5 — implemented)
+
+### Error codes added in Phase 5
+
+| HTTP | `error.code`             | When                                                                                        |
+| ---- | ------------------------ | ------------------------------------------------------------------------------------------- |
+| 422  | `MESSAGE_REJECTED`       | AI moderation classified the chat message as abusive / prohibited (not persisted, not sent) |
+| 429  | `CHAT_RATE_LIMITED`      | Fan exceeded 5 messages per 10 seconds (per user, Redis distributed); `Retry-After` header  |
+| 429  | `AI_RATE_LIMITED`        | Fan exceeded 10 Ask questions per 60 seconds (per user, Redis distributed); `Retry-After`   |
+| 503  | `MODERATION_UNAVAILABLE` | No AI provider configured or the provider errored — moderation fails closed                 |
+| 503  | `AI_UNAVAILABLE`         | Ask the Match: provider missing / failed / returned an ungrounded answer                    |
+| 503  | `REDIS_UNAVAILABLE`      | Redis-backed rate limiter unreachable (chat / ask / predictions fail closed)                |
+| 400  | `INVALID_CURSOR`         | `GET .../chat?before=` cursor does not exist or is not an approved message of this match    |
+
+Rate-limited responses include both a `Retry-After` HTTP header and `error.retryAfterSeconds` in the JSON body.
+
+### `POST /api/matches/:id/chat` — FAN only
+
+Body: `{ "message": "What a fantastic six!" }` (1–500 characters, trimmed).
+
+Processing order: authenticated FAN → Zod validation → Redis sliding-window rate limit (5 / 10 s per user) → AI moderation (fail closed) → persist `APPROVED` → publish `{ "type": "chat", "message": ChatMessageView }` on Redis channel `krikbuzz:match:{matchId}:chat` → respond. Rejected messages are never persisted or broadcast.
+
+`201 Created`:
+
+```json
+{
+  "message": {
+    "id": "cuid",
+    "matchId": "demo",
+    "user": { "id": "cuid", "name": "Asha" },
+    "message": "What a fantastic six!",
+    "createdAt": "2026-12-27T10:00:00.000Z"
+  }
+}
+```
+
+Auth: `401` unauthenticated, `403` for ADMIN (only FAN accounts post). `404` unknown match. Public user fields only — never email.
+
+### `GET /api/matches/:id/chat?before=<messageId>&limit=50`
+
+Public. Returns **approved** messages only, newest first. `limit` 1–100 (default 50). `before` is the `nextCursor` from the previous page.
+
+```json
+{
+  "messages": [
+    {
+      "id": "cuid",
+      "matchId": "demo",
+      "user": { "id": "cuid", "name": "Asha" },
+      "message": "…",
+      "createdAt": "…"
+    }
+  ],
+  "nextCursor": "cuid-or-null",
+  "hasMore": true
+}
+```
+
+### `GET /api/matches/:id/commentary?limit=50`
+
+Public. Latest completed commentary lines for the match, ascending by ball sequence. `limit` 1–200 (default 50). `404` unknown match, `400` invalid limit.
+
+```json
+{
+  "matchId": "demo",
+  "commentary": [
+    {
+      "id": "cuid",
+      "matchId": "demo",
+      "seq": 42,
+      "commentary": "Four! Driven through the covers…",
+      "provider": "mock",
+      "createdAt": "…"
+    }
+  ],
+  "failedSequences": [41]
+}
+```
+
+`failedSequences` lists deliveries whose commentary generation exhausted retries; the UI shows “AI commentary unavailable for this delivery” for them and never displays failed text as commentary.
+
+### `POST /api/matches/:id/ask` — FAN only
+
+Body: `{ "question": "Who is the top scorer?", "history"?: [{ "role": "user" | "assistant", "content": "…" }] }` (question 1–500 chars, history up to 6 turns).
+
+The server builds `MatchEvidence` from persisted rows only (score, innings, batters, bowlers, last over, recent deliveries, fall of wickets, partnership, chase equation, top performers), asks the configured provider, validates the structured output and enforces that the answer is grounded. Unsupported questions receive the fixed sentence `I don't have enough information in the current match data to answer that accurately.` with `grounded: false`.
+
+`200 OK`:
+
+```json
+{
+  "matchId": "demo",
+  "question": "Who is the top scorer?",
+  "answer": "…",
+  "grounded": true,
+  "sources": ["topScorer", "batting"]
+}
+```
+
+`429 AI_RATE_LIMITED`, `503 AI_UNAVAILABLE`, `404` unknown match, `401`/`403` as above. The question text and evidence are wrapped as untrusted data; prompt-injection attempts cannot change the tool's grounding rules and internal prompts are never returned.
+
+### WebSocket events added in Phase 5
+
+Sent to clients subscribed to the same match, over the existing `/ws?matchId=:id&since=:seq` connection (no new socket):
+
+```json
+{
+  "type": "chat",
+  "message": {
+    "id": "cuid",
+    "matchId": "demo",
+    "user": { "id": "cuid", "name": "Asha" },
+    "message": "…",
+    "createdAt": "…"
+  }
+}
+```
+
+```json
+{
+  "type": "commentary",
+  "matchId": "demo",
+  "seq": 42,
+  "commentary": "Four! Driven through the covers…"
+}
+```
+
+Ball events remain exactly `{ "type": "ball", "seq": <number>, "ball": { … } }`.

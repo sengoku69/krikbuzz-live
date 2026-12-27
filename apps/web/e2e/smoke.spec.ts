@@ -59,17 +59,17 @@ test.describe('Krikbuzz Live smoke', () => {
     await expect(page.getByText('Live Match Centre').first()).toBeVisible();
 
     await page.goto('/predictions');
-    await expect(page.getByText('Choose a run bucket')).toBeVisible();
-    await expect(page.getByText('0–5').first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Call the over' })).toBeVisible();
+    await expect(page.getByText('How scoring works')).toBeVisible();
 
     await page.goto('/leaderboard');
-    await expect(page.getByText('Leaderboard is warming up')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Top predictors' })).toBeVisible();
 
     await page.goto('/chat');
-    await expect(page.getByText('No messages yet')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Match-day conversation' })).toBeVisible();
 
     await page.goto('/ask');
-    await expect(page.getByText('Your conversation starts here')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ask the Match', exact: true })).toBeVisible();
   });
 
   test('non-admin users cannot see admin controls', async ({ page }) => {

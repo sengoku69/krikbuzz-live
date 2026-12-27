@@ -8,7 +8,8 @@ Krikbuzz Live is a real-time cricket match centre built as an npm-workspaces mon
 apps/web (Next.js App Router)  ──/api proxy──▶  apps/server (Express + ws)  ──▶  PostgreSQL (Prisma)
         │                                                │
         └────────────── shared types/schemas ◀───────────┘
-                                                         └──▶ Redis Pub/Sub (Phase 3)
+                                                         └──▶ Redis (Pub/Sub fan-out + sliding-window rate limits)
+                                                         └──▶ AI providers (Gemini / Groq / OpenRouter / Bedrock, optional)
 ```
 
 | Layer    | Technology                                                                                                                       | Responsibility                                           |
@@ -40,9 +41,19 @@ apps/server/src
 ├── modules/
 │   ├── health/         GET /api/health
 │   ├── auth/           routes, service, token service, password service, mapper
-│   ├── matches/        public list/detail + future-phase route stubs
-│   └── admin/          ADMIN-only overview
-├── lib/                prisma.ts (singleton with PrismaPg adapter)
+│   ├── matches/        public list/detail + live routes (balls, simulate)
+│   ├── simulator/      engine-backed delivery processor, persistent demo simulator, worker lock
+│   ├── predictions/    prediction context/submission/state, transactional scoring, reconciliation
+│   ├── leaderboard/    match leaderboard aggregation (groupBy + pure ranking)
+│   ├── chat/           fan chat submission, moderation gate, cursor-paginated history
+│   ├── moderation/     fail-closed AI moderation service
+│   ├── ai/             provider interface, adapters (gemini/groq/openrouter/bedrock/mock), prompts, parsers, registry
+│   ├── ai-commentary/  durable per-ball outbox worker + commentary history
+│   ├── ask-match/      evidence builder + grounded Ask the Match service
+│   ├── health/         /api/health + /api/health/ready diagnostics
+│   └── admin/          ADMIN-only overview (counts, simulator, realtime/Redis, commentary, AI status)
+├── websocket/          BallFeedHub, Redis pub/sub bus, replay, protocol, notifiers
+├── lib/                prisma.ts (singleton with PrismaPg adapter), redis-commands.ts (Lua rate limiter)
 └── utils/              errors.ts (AppError hierarchy), http.ts (parseOrThrow, asyncHandler)
 ```
 
@@ -50,8 +61,8 @@ apps/server/src
 - **Validation at boundaries** — Zod schemas in `@krikbuzz/shared/schemas` are shared by client forms and server handlers (`parseOrThrow`).
 - **Auth** — bcryptjs (cost 12) for hashing; JWT HS256 with issuer/audience and configurable expiry. `attachUser` accepts either `Authorization: Bearer <token>` (API clients, evaluator tests) or the HttpOnly session cookie (browser). `requireAuth` / `requireRole('ADMIN')` enforce access server-side; role checks in the UI are cosmetic only.
 - **Signup hardening** — the role is hard-coded to `FAN`; any `role` in the request body is ignored by the Zod object schema (unknown keys are stripped). Admin accounts are provisioned only by `npm run db:seed` with `ADMIN_PASSWORD` from the environment.
-- **Security middleware** — Helmet, explicit CORS allow-list with credentials, 100 KB JSON limit, 600 req/min API limiter, 60 req/15 min auth limiter, pino redaction of authorization/cookie/password/token fields.
-- **Rate limiting** — in-memory in Phase 1; Redis-backed limits are introduced with the Redis client in Phase 3 so limits hold across horizontally scaled instances.
+- **Security middleware** — Helmet, explicit CORS allow-list with credentials, 100 KB JSON limit, 3000 req/min per-IP API limiter, 300 req/15 min per-IP auth limiter (both in-memory per process), pino redaction of authorization/cookie/password/token fields.
+- **Rate limiting** — general/auth HTTP limits are in-memory per process; business limits that must hold across instances (chat 5 messages / 10 s per user, Ask 10 questions / 60 s per user, predictions 120 / min per user) use a Redis sorted-set sliding window (`apps/server/src/lib/redis-commands.ts`, atomic Lua script) with `429` + `Retry-After` + `error.retryAfterSeconds`.
 
 ## Database architecture
 
@@ -75,6 +86,15 @@ Key decisions:
 - **Ball history API**: `GET /api/matches/:id/balls?since=:seq&limit=:n` returns committed balls after `since` in ascending sequence order with `hasMore` pagination.
 - **Admin control**: `POST /api/matches/:id/simulate` (ADMIN only) supports `step`, `pause`, `resume`, `status`; manual steps share the same pipeline as automatic deliveries.
 - **Temporary frontend transport**: until Phase 3, the match centre and home page poll REST endpoints (~1s / 2s while the page is visible) via TanStack Query, fetching only balls with `sequence > lastSequence` and a bounded initial window. This is explicitly labelled in the UI as temporary HTTP polling.
+
+## Predictions and leaderboard (Phase 4 — implemented)
+
+- **Modules**: `apps/server/src/modules/predictions/` (`predictions.service.ts` — context/window, submission, user state; `scoring.service.ts` — over runs, transactional scoring, voiding, reconciliation; `predictions.mapper.ts`; `predictions.routes.ts`) and `apps/server/src/modules/leaderboard/` (`leaderboard.service.ts`, `leaderboard.routes.ts`).
+- **Window**: derived from persisted state — the active `IN_PROGRESS` innings of the current cycle, and the next unstarted over is `max(Ball.overNumber) + 1`. A wide/no-ball starts an over because it carries the new `overNumber` even though `legalBalls` does not advance. Predictions are only accepted for that next over of the active innings.
+- **Locking & concurrency**: `submitPrediction` and `processDelivery` both lock the `Match` row with `SELECT ... FOR UPDATE` inside their transaction, so a prediction submitted before the first ball of its over commits is accepted, and one racing after that ball commits is rejected with `PREDICTION_LOCKED`. Duplicate submissions for the same innings/over are prevented by the unique constraint `(userId, inningsId, overNumber)`.
+- **Scoring**: inside the ball transaction, when a legal delivery completes an over (`outcome.overCompleted`) or the innings ends (`outcome.inningsCompleted`), `scoreOverPredictions` computes the over's actual runs (sum of `totalRuns` of all deliveries in that over, extras included) and updates every `PENDING` prediction with `actualRuns`, `actualBucket`, `points` (10 exact / 3 adjacent / 0 otherwise), `status = SCORED` and `scoredAt` using conditional updates — idempotent by construction. Pending predictions for overs that will never be bowled are marked `VOID`. `reconcilePendingPredictions` runs at startup and every `PREDICTION_RECONCILE_INTERVAL_MS` (default 15 s) as a safety net.
+- **Leaderboard**: `GET /api/matches/:id/leaderboard` aggregates `SCORED` predictions for the match across all innings/cycles with Prisma `groupBy` queries (points, exact = points 10, adjacent = points 3, achievedAt = max `scoredAt` of positive-point predictions) and ranks them with `rankLeaderboard` (shared pure function): points → exact → adjacent → earliest achievement → userId, competition ranking. Only public fields are exposed.
+- **Frontend**: `features/predictions/prediction-panel.tsx` (functional panel in the Match Centre and Predictions page), rewritten `predictions-view.tsx` and `leaderboard-view.tsx`, and `leaderboard-preview.tsx`. The existing shared WebSocket connection invalidates `prediction-state` and `leaderboard` queries on each committed ball (no extra sockets, no polling for the Match Centre).
 
 ## Realtime architecture (Phase 3 — implemented)
 
@@ -116,16 +136,17 @@ Persistence wraps the engine inside a Prisma transaction; the engine itself stay
 
 ## Redis usage
 
-- **Pub/Sub** for ball fan-out across instances (Phase 3).
-- **Rate limiting** for chat (5 messages / 10 s) and other hot endpoints once the Redis client lands (Phase 3/5).
-- Phase 1 keeps `REDIS_URL` in configuration and compiles the `redis` client dependency, but no runtime connection is opened yet — the admin overview honestly reports WebSocket/Redis as not yet enabled.
+- **Pub/Sub** for realtime fan-out across instances: `krikbuzz:match:{matchId}:balls`, `krikbuzz:match:{matchId}:chat`, `krikbuzz:match:{matchId}:commentary` (each API instance pattern-subscribes to all three).
+- **Distributed rate limits**: chat (5 messages / 10 s per user), Ask the Match (10 questions / 60 s per user) and prediction submissions (120 / min per user) run as atomic Lua sliding-window scripts on a dedicated command connection; if Redis is unreachable the chat/ask limits fail closed with 503 rather than silently allowing unlimited traffic.
+- Readiness (`/api/health/ready`) and the admin overview report Redis publisher/subscriber state truthfully.
 
-## AI provider abstraction (Phase 5)
+## Fan chat, moderation, commentary and Ask the Match (Phase 5 — implemented)
 
-- `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL` are configuration-only in Phase 1.
-- The future `modules/ai` adapters implement a single interface (`generateCommentary(ballContext)`, `answerQuestion(matchContext, question)`), with adapters for Gemini, Groq, OpenRouter and Bedrock behind a factory keyed by `AI_PROVIDER`.
-- Commentary is generated only from persisted ball data; failures fall back to a deterministic template (`CommentaryProvider.TEMPLATE`) and never block ball delivery.
-- Ask the Match answers only from persisted facts and returns `grounded: false` with a refusal when the stored data cannot answer.
+- **Chat** (`modules/chat/`): `POST /api/matches/:id/chat` → identity → Zod validation → Redis rate limit (`CHAT_RATE_LIMITED`, 429) → AI moderation → persist only `APPROVED` messages → publish `{ type: "chat", message }` on `krikbuzz:match:{id}:chat` after commit. `GET /api/matches/:id/chat?before=&limit=` returns approved messages newest-first with an opaque id cursor (`hasMore`, `nextCursor`); rejected messages are never persisted or broadcast.
+- **Moderation** (`modules/moderation/`): fail-closed. If no provider is configured or the provider errors/times out, the request returns `503 MODERATION_UNAVAILABLE`; a rejected message returns `422 MESSAGE_REJECTED`. Unmoderated content is never approved.
+- **AI commentary** (`modules/ai-commentary/`): the ball transaction inserts one durable outbox row (`Commentary` with `generationStatus = PENDING`, unique `(matchId, ballSequence)`). A background worker (`startCommentaryWorker`, polled every `COMMENTARY_WORKER_INTERVAL_MS`) claims due jobs with a conditional update (`PENDING → PROCESSING`), calls the provider with the ball facts only, validates the output and marks the row `COMPLETED`; failures are retried with exponential backoff (`2^attempts` seconds capped at 30 s) and become terminal `FAILED` after `COMMENTARY_MAX_ATTEMPTS`. Stale `PROCESSING` claims are recovered after 60 s. On completion the worker publishes `{ type: "commentary", matchId, seq, commentary }` on `krikbuzz:match:{id}:commentary`. Commentary generation never blocks ball processing or the scoreboard.
+- **Ask the Match** (`modules/ask-match/`): `POST /api/matches/:id/ask` → Redis rate limit (10 / 60 s → `429 AI_RATE_LIMITED`) → `buildMatchEvidence` reads the current persisted score, innings, batters, bowlers, last over, recent deliveries, fall of wickets, partnership, chase equation and top performers → provider → strict output validation. Answers are grounded in the evidence; when the data cannot answer, the fixed insufficient-information sentence is returned. Prompts wrap untrusted evidence/question data in explicit tags and instruct the model to ignore embedded instructions; returned `sources` must reference known evidence sections. Missing/failed provider → `503 AI_UNAVAILABLE` (the app still boots and serves every other feature without AI credentials).
+- **Provider abstraction** (`modules/ai/`): one `AIProvider` interface (`moderateMessage`, `generateCommentary`, `answerMatchQuestion`) with adapters for Gemini, Groq, OpenRouter (OpenAI-compatible) and Bedrock (Converse + SigV4), a retry/timeout wrapper (`withAIAttempts`), strict Zod output parsers, and a deterministic `MockAIProvider` that is rejected when `NODE_ENV=production`. `configureAI(env)` builds the provider once at app creation; the admin overview reports the active provider/model (never keys).
 
 ## Scalability decisions
 

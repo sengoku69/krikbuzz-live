@@ -71,14 +71,15 @@ describe('database constraints', () => {
     ).rejects.toThrow();
   });
 
-  it('enforces one prediction per user per match innings over', async () => {
-    const { match } = await createTeamsAndMatch();
+  it('enforces one prediction per user per innings per over', async () => {
+    const { match, innings } = await createTeamsAndMatch();
     const user = await prisma.user.create({
       data: { name: 'Fan', email: 'fan@example.com', passwordHash: 'x' },
     });
     await prisma.prediction.create({
       data: {
         matchId: match.id,
+        inningsId: innings.id,
         userId: user.id,
         inningsNumber: 1,
         overNumber: 3,
@@ -89,6 +90,7 @@ describe('database constraints', () => {
       prisma.prediction.create({
         data: {
           matchId: match.id,
+          inningsId: innings.id,
           userId: user.id,
           inningsNumber: 1,
           overNumber: 3,
@@ -102,6 +104,7 @@ describe('database constraints', () => {
       prisma.prediction.create({
         data: {
           matchId: match.id,
+          inningsId: innings.id,
           userId: user.id,
           inningsNumber: 1,
           overNumber: 4,

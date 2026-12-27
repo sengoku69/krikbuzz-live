@@ -12,6 +12,7 @@ import {
   clearBallCommittedListeners,
 } from '../../apps/server/src/websocket/ball-events.notifier.js';
 import { ballEvent } from '../../apps/server/src/websocket/websocket.protocol.js';
+import { setRealtimeEventSink } from '../../apps/server/src/websocket/realtime-events.notifier.js';
 import type { PrismaClient } from '../../apps/server/src/generated/prisma/client.js';
 import { setBallFeedServer } from '../../apps/server/src/websocket/realtime.registry.js';
 
@@ -54,6 +55,9 @@ export async function startTestRealtimeServer(
   const unsubscribe = onBallCommitted((ball) => {
     void bus.publish(ball.matchId, ballEvent(ball));
   });
+  setRealtimeEventSink((matchId, event) => {
+    void bus.publish(matchId, event);
+  });
 
   await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const port = (httpServer.address() as AddressInfo).port;
@@ -66,6 +70,7 @@ export async function startTestRealtimeServer(
     bus,
     close: async () => {
       unsubscribe();
+      setRealtimeEventSink(null);
       clearBallCommittedListeners();
       await ballFeed.close();
       setBallFeedServer(null);

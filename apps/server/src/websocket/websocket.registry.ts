@@ -1,4 +1,5 @@
 import type { BallEvent, BallSocketEvent } from '@krikbuzz/shared';
+import type { RealtimeEvent } from './websocket.protocol.js';
 import { ballEvent, serialize } from './websocket.protocol.js';
 import type { BallFeedClient, HubOptions, HubStats } from './websocket.types.js';
 import { REPLAY_BATCH_SIZE } from './websocket.replay.js';
@@ -51,7 +52,8 @@ export class BallFeedHub {
     if (this.started) return;
     this.started = true;
     await this.options.bus.subscribe((matchId, event) => {
-      this.deliverLive(matchId, event);
+      if (event.type === 'ball') this.deliverLive(matchId, event);
+      else this.broadcastRealtime(matchId, event);
     });
     const reconcileMs = this.options.reconcileIntervalMs ?? 5000;
     this.reconcileTimer = setInterval(() => {
@@ -266,6 +268,20 @@ export class BallFeedHub {
         if (this.isClosed(client)) break;
         await this.processLive(client, ballEvent(ball));
       }
+    }
+  }
+
+  /**
+   * Broadcasts a non-ball realtime event (chat message or commentary) to every
+   * local client of the match. Ball sequence/replay logic is untouched.
+   */
+  private broadcastRealtime(matchId: string, event: RealtimeEvent): void {
+    const set = this.byMatch.get(matchId);
+    if (!set || set.size === 0) return;
+    const payload = serialize(event);
+    for (const client of set) {
+      if (client.state === 'closed') continue;
+      this.sendRaw(client, payload);
     }
   }
 

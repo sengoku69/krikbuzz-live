@@ -138,14 +138,14 @@ Indexes: `(matchId, createdAt)`, `(matchId, moderationStatus)`, `(userId, create
 
 ### `Commentary`
 
-| Field          | Type               | Notes                                      |
-| -------------- | ------------------ | ------------------------------------------ |
-| `id`           | String             | PK                                         |
-| `matchId`      | String             | FK → `Match.id`, cascade                   |
-| `ballSequence` | Int                | Matches `Ball.sequence` for the same match |
-| `text`         | String(500)        |                                            |
-| `provider`     | CommentaryProvider | `AI` or `TEMPLATE`                         |
-| `createdAt`    | DateTime           |                                            |
+| Field          | Type               | Notes                                                               |
+| -------------- | ------------------ | ------------------------------------------------------------------- |
+| `id`           | String             | PK                                                                  |
+| `matchId`      | String             | FK → `Match.id`, cascade                                            |
+| `ballSequence` | Int                | Matches `Ball.sequence` for the same match                          |
+| `text`         | String(500)        |                                                                     |
+| `provider`     | CommentaryProvider | `TEMPLATE`, `AI`, `GEMINI`, `GROQ`, `OPENROUTER`, `BEDROCK`, `MOCK` |
+| `createdAt`    | DateTime           |                                                                     |
 
 Constraints: **unique `(matchId, ballSequence)`** and composite FK `(matchId, ballSequence)` → `Ball(matchId, sequence)` with cascade. Index `(matchId, createdAt)`.
 
@@ -165,6 +165,22 @@ Constraints: **unique `(matchId, ballSequence)`** and composite FK `(matchId, ba
 - `Player.battingOrder` (1 = opener) drives the deterministic batting order; demo teams each have 11 synthetic players.
 
 All changes are additive; existing rows received sensible defaults (`cycleNumber = 1`, `status = IN_PROGRESS`).
+
+## Phase 4 additions (additive migrations `20261227020000_phase4_predictions`, `20261227020100_phase4_prediction_void`)
+
+- `PredictionStatus` enum: `PENDING`, `SCORED`, `VOID` (voiced when the innings ended before the target over started).
+- `Prediction.inningsId` (nullable FK → `Innings.id`, cascade) — the specific innings, which identifies the match cycle and innings number so the same over number can be predicted again in later innings/cycles.
+- `Prediction.actualRuns Int?`, `Prediction.actualBucket PredictionBucket?`, `Prediction.status PredictionStatus @default(PENDING)`.
+- Unique constraint replaced: `(userId, inningsId, overNumber)` (one prediction per fan per innings per over). The old `(matchId, userId, inningsNumber, overNumber)` unique index is dropped so repeated cycles work.
+- New indexes: `(matchId, status)` for leaderboard aggregation, `(matchId, inningsId, overNumber)`, `(inningsId, overNumber, status)` for over scoring/reconciliation, `(userId, status)`.
+- All existing prediction rows would be preserved; the migration is additive apart from the replaced unique index.
+
+## Phase 5 additions (additive migration `20261227030000_phase5_chat_commentary`)
+
+- `CommentaryStatus` enum: `PENDING`, `PROCESSING`, `COMPLETED`, `FAILED` — drives the durable per-ball commentary outbox worker.
+- `CommentaryProvider` enum extended with `GEMINI`, `GROQ`, `OPENROUTER`, `BEDROCK`, `MOCK` (alongside `TEMPLATE` and `AI`) so each record stores the provider that generated it.
+- `Commentary` outbox columns: `model` (provider model id, null while pending), `generationStatus` (default `PENDING`), `attempts` (default 0), `nextRetryAt`, `lastAttemptAt`, `lastErrorCode`, `processedAt`, `updatedAt`. The `text` column stays `''` until generation completes. Index `(generationStatus, nextRetryAt)` supports the worker's due-job claim query; unique `(matchId, ballSequence)` guarantees exactly one commentary record per ball.
+- `ChatMessage` index `(matchId, moderationStatus, createdAt)` / `(userId, createdAt)` back approved-only cursor pagination and the Redis rate-limit audit. Only `APPROVED` rows are exposed by the API; rejected messages are never persisted.
 
 ## Seed data
 

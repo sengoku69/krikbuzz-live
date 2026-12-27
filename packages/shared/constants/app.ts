@@ -24,6 +24,8 @@ export const WS_EVENT_TYPES = {
   ball: 'ball',
   subscribed: 'subscribed',
   replay: 'replay',
+  chat: 'chat',
+  commentary: 'commentary',
   error: 'error',
   ping: 'ping',
   pong: 'pong',
@@ -46,8 +48,12 @@ export const WS_CLOSE_CODES = {
 /** Redis Pub/Sub channel naming. */
 export const REDIS_CHANNELS = {
   matchBalls: (matchId: string) => `krikbuzz:match:${matchId}:balls`,
+  matchChat: (matchId: string) => `krikbuzz:match:${matchId}:chat`,
+  matchCommentary: (matchId: string) => `krikbuzz:match:${matchId}:commentary`,
   /** Pattern used by the subscriber connection to receive every match's ball channel. */
   matchBallsPattern: 'krikbuzz:match:*:balls',
+  matchChatPattern: 'krikbuzz:match:*:chat',
+  matchCommentaryPattern: 'krikbuzz:match:*:commentary',
 } as const;
 
 /** Maximum URL length accepted on the WebSocket upgrade request. */

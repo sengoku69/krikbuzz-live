@@ -41,18 +41,22 @@ Open http://localhost:3000.
 
 All configuration lives in the root `.env` (see `.env.example` for the full list):
 
-| Variable                                  | Purpose                                                  |
-| ----------------------------------------- | -------------------------------------------------------- |
-| `DATABASE_URL`                            | PostgreSQL connection string used by Prisma and the API  |
-| `JWT_SECRET`                              | ≥ 32 character secret for signing access tokens          |
-| `JWT_EXPIRES_IN`                          | Token lifetime, e.g. `7d`                                |
-| `AUTH_COOKIE_NAME`                        | HttpOnly session cookie name                             |
-| `AUTH_COOKIE_SECURE`                      | `true` only behind HTTPS in production                   |
-| `CORS_ORIGINS`                            | Comma-separated browser origins allowed with credentials |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD`          | Admin provisioning during `npm run db:seed`              |
-| `BACKEND_URL`                             | Where the Next.js `/api` proxy forwards requests         |
-| `AI_PROVIDER` / `AI_API_KEY` / `AI_MODEL` | Optional AI provider settings (Phase 5)                  |
-| `SIMULATION_INTERVAL_MS`                  | Interval between simulated balls (Phase 2)               |
+| Variable                                                                                         | Purpose                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                                                                   | PostgreSQL connection string used by Prisma and the API                                                                                       |
+| `JWT_SECRET`                                                                                     | ≥ 32 character secret for signing access tokens                                                                                               |
+| `JWT_EXPIRES_IN`                                                                                 | Token lifetime, e.g. `7d`                                                                                                                     |
+| `AUTH_COOKIE_NAME`                                                                               | HttpOnly session cookie name                                                                                                                  |
+| `AUTH_COOKIE_SECURE`                                                                             | `true` only behind HTTPS in production                                                                                                        |
+| `CORS_ORIGINS`                                                                                   | Comma-separated browser origins allowed with credentials                                                                                      |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD`                                                                 | Admin provisioning during `npm run db:seed`                                                                                                   |
+| `BACKEND_URL`                                                                                    | Where the Next.js `/api` proxy forwards requests                                                                                              |
+| `AI_PROVIDER` / `AI_API_KEY` / `AI_MODEL`                                                        | Optional AI provider: `gemini`, `groq`, `openrouter`, `bedrock`, or dev/test-only `mock` (rejected in production). Empty disables AI features |
+| `AI_BASE_URL` / `AI_TIMEOUT_MS` / `AI_MAX_RETRIES`                                               | Optional endpoint override (OpenAI-compatible / Gemini), per-attempt timeout (default 8000 ms) and attempts (default 2)                       |
+| `AI_REGION` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` / `AWS_REGION` | Bedrock settings (region falls back to `AWS_REGION`, then `us-east-1`)                                                                        |
+| `COMMENTARY_WORKER_INTERVAL_MS` / `COMMENTARY_MAX_ATTEMPTS`                                      | Commentary outbox poll interval (default 700 ms) and attempts before `FAILED` (default 4)                                                     |
+| `PREDICTION_RECONCILE_INTERVAL_MS`                                                               | Safety-net interval for pending prediction reconciliation (default 15000 ms)                                                                  |
+| `SIMULATION_INTERVAL_MS`                                                                         | Interval between simulated balls (Phase 2)                                                                                                    |
 
 The server validates the environment at boot with Zod and refuses to start with a readable error if something is missing.
 
@@ -101,6 +105,19 @@ npm run doctor
 
 Reports Node/npm versions, environment variable presence (never values), PostgreSQL connectivity and database name, Prisma availability, Redis reachability, and port availability.
 
+## AI features locally and in e2e
+
+The API boots and serves every feature without AI credentials; only the AI-backed paths degrade (chat posting returns `503 MODERATION_UNAVAILABLE`, Ask returns `503 AI_UNAVAILABLE`, commentary jobs retry and end as `FAILED` — surfaced in the admin dashboard).
+
+For local development and Playwright e2e runs, start the API with the deterministic mock adapter (development/test only — the factory refuses `mock` when `NODE_ENV=production`):
+
+```bash
+# PowerShell / bash
+AI_PROVIDER=mock REDIS_URL=redis://127.0.0.1:6379 npm run dev:server
+```
+
+The mock performs rule-based moderation (blocks abuse/insults), templated ball commentary and evidence-lookup answers — it never calls an external service. For a real provider set e.g. `AI_PROVIDER=gemini` + `AI_API_KEY=...` (or `groq` / `openrouter` / `bedrock`). The admin dashboard shows which provider and model are active.
+
 ## Testing
 
 The server tests use a dedicated test database (`krikbuzz_live_test`) so they never touch development data.
@@ -117,7 +134,20 @@ npm run db:deploy
 npm test
 ```
 
-Contract tests live in `tests/contract` and verify the exact API shapes from `docs/API.md` (health, signup, login, JWT, role enforcement, validation, ball history, simulate authorization). Integration tests live in `tests/integration` (database constraints, delivery transactions, simulator lifecycle, WebSocket replay/gap/duplicate/50-client load, Redis recovery, two-instance fan-out). Unit tests live in `tests/unit` (WebSocket protocol and upgrade validation). Real Redis is used for the realtime integration tests (`REDIS_URL`, default `redis://127.0.0.1:6379`).
+Contract tests live in `tests/contract` and verify the exact API shapes from `docs/API.md` (health, signup, login, JWT, role enforcement, validation, ball history, simulate authorization). Integration tests live in `tests/integration` (database constraints, delivery transactions, simulator lifecycle, WebSocket replay/gap/duplicate/50-client load, Redis recovery, two-instance fan-out, prediction concurrency/scoring/leaderboard, commentary outbox retries/exhaustion, Redis-distributed chat limits and chat/commentary event broadcast). Unit tests live in `tests/unit` (WebSocket protocol and upgrade validation, AI output parsers/retries/mock grounding). Real Redis is used for the realtime integration tests (`REDIS_URL`, default `redis://127.0.0.1:6379`).
+
+## Browser e2e, visual regression and screenshots
+
+`apps/web/e2e` contains Playwright specs: `smoke`, `live-match`, `realtime`, `predictions`, `phase5`, `workflows` (cross-feature workflows A–F with isolated per-run data; Workflow F provisions a throwaway admin via `npm run db:seed` with a random password) and `visual` (screenshot baselines in `e2e/visual.spec.ts-snapshots/`).
+
+```bash
+# servers running; API started with AI_PROVIDER=mock REDIS_URL=redis://127.0.0.1:6379
+npm run test:e2e
+# refresh visual baselines after an intentional UI change
+cd apps/web && npx playwright test e2e/visual.spec.ts --update-snapshots
+```
+
+Responsive QA screenshots (all pages × six viewports) live in the gitignored `artifacts/screenshots/phase6/` directory.
 
 ## Repository layout
 

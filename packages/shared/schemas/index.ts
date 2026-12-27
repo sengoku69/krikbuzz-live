@@ -1,11 +1,7 @@
 import { z } from 'zod';
-import {
-  CHAT_MESSAGE_MAX_LENGTH,
-  PREDICTION_BUCKETS,
-  SIMULATE_ACTIONS,
-} from '../constants/index.js';
+import { CHAT_MESSAGE_MAX_LENGTH, SIMULATE_ACTIONS } from '../constants/index.js';
 
-// ── Auth ──────────────────────────────────────────────────────────────────────────────
+// ── Auth ─────────────────────────────────────────────────────────────────────
 
 export const emailSchema = z
   .string()
@@ -41,7 +37,7 @@ export const loginSchema = z.object({
 export type SignupInput = z.infer<typeof signupSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 
-// ── Simulator ──────────────────────────────────────────────────────────────────────────
+// ── Simulator ────────────────────────────────────────────────────────────────
 
 export const simulateSchema = z.object({
   action: z.enum(SIMULATE_ACTIONS, { message: 'action must be step, pause, resume or status' }),
@@ -49,17 +45,30 @@ export const simulateSchema = z.object({
 
 export type SimulateInput = z.infer<typeof simulateSchema>;
 
-// ── Predictions ───────────────────────────────────────────────────────────────────────
+// ── Predictions ──────────────────────────────────────────────────────────────
 
+/** Request body for POST /api/matches/:id/predictions: { innings, over, bucket }. */
 export const createPredictionSchema = z.object({
-  inningsNumber: z.coerce.number().int().min(1).max(2).optional(),
-  overNumber: z.coerce.number().int().min(1).max(50),
-  bucket: z.enum(PREDICTION_BUCKETS),
+  innings: z.coerce.number().int(),
+  over: z.coerce.number().int(),
+  bucket: z.string(),
 });
 
 export type CreatePredictionInput = z.infer<typeof createPredictionSchema>;
 
-// ── Chat ─────────────────────────────────────────────────────────────────────────────
+/** Query for the paginated match chat history endpoint (Phase 5). */
+export const historyQuerySchema = z.object({
+  before: z.string().optional(),
+  limit: z
+    .string()
+    .regex(/^\d+$/, 'limit must be a positive integer')
+    .transform((v) => Number.parseInt(v, 10))
+    .refine((n) => n >= 1 && n <= 100, 'limit must be between 1 and 100')
+    .optional()
+    .default(50),
+});
+
+// ── Chat ─────────────────────────────────────────────────────────────────────
 
 export const createChatMessageSchema = z.object({
   message: z
@@ -71,7 +80,7 @@ export const createChatMessageSchema = z.object({
 
 export type CreateChatMessageInput = z.infer<typeof createChatMessageSchema>;
 
-// ── Ask the Match ───────────────────────────────────────────────────────────────────
+// ── Ask the Match ────────────────────────────────────────────────────────────
 
 export const askMatchSchema = z.object({
   question: z
@@ -79,11 +88,21 @@ export const askMatchSchema = z.object({
     .trim()
     .min(3, 'Question must be at least 3 characters')
     .max(500, 'Question must be at most 500 characters'),
+  /** Optional bounded conversation context (most recent messages). */
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().trim().min(1).max(1000),
+      }),
+    )
+    .max(6)
+    .optional(),
 });
 
 export type AskMatchInput = z.infer<typeof askMatchSchema>;
 
-// ── Query params ──────────────────────────────────────────────────────────────────────
+// ── Query params ─────────────────────────────────────────────────────────────
 
 /** `since` must be a non-negative integer; omitted defaults to 0. */
 export const ballsQuerySchema = z.object({

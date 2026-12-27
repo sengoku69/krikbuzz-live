@@ -3,6 +3,9 @@ import {
   type BallEvent,
   type BallFeedSocketEvent,
   type BallSocketEvent,
+  type ChatMessageView,
+  type ChatSocketEvent,
+  type CommentarySocketEvent,
 } from '@krikbuzz/shared';
 
 /** WebSocket URL for the realtime ball feed. */
@@ -35,6 +38,10 @@ export interface SocketSnapshot {
   duplicateCount: number;
   gapRecoveries: number;
   highWater: number;
+  /** Approved chat messages received over the socket, deduplicated by id, bounded. */
+  chat: ChatMessageView[];
+  /** AI commentary received over the socket, keyed by ball sequence. */
+  commentary: Record<number, string>;
 }
 
 const MAX_DISPLAYED_BALLS = 200;
@@ -110,6 +117,8 @@ export class MatchSocketClient {
       duplicateCount: 0,
       gapRecoveries: 0,
       highWater: stored ?? 0,
+      chat: [],
+      commentary: {},
     };
   }
 
@@ -242,6 +251,14 @@ export class MatchSocketClient {
         this.handleBall(message.ball);
         return;
       }
+      case WS_EVENT_TYPES.chat: {
+        this.handleChat(message as ChatSocketEvent);
+        return;
+      }
+      case WS_EVENT_TYPES.commentary: {
+        this.handleCommentary(message as CommentarySocketEvent);
+        return;
+      }
       default:
         return;
     }
@@ -282,6 +299,43 @@ export class MatchSocketClient {
       status: this.snapshot.status === 'syncing' ? 'live' : this.snapshot.status,
     };
     this.scheduleBallEmit(ball);
+  }
+
+  private handleChat(event: ChatSocketEvent): void {
+    const msg = event.message;
+    if (
+      !msg ||
+      typeof msg.id !== 'string' ||
+      typeof msg.message !== 'string' ||
+      typeof msg.createdAt !== 'string' ||
+      !msg.user ||
+      typeof msg.user.id !== 'string' ||
+      typeof msg.user.name !== 'string'
+    ) {
+      return;
+    }
+    if (this.snapshot.chat.some((m) => m.id === msg.id)) return; // duplicate
+    const chat = [...this.snapshot.chat, msg]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .slice(-100);
+    this.snapshot = { ...this.snapshot, chat };
+    this.scheduleBallEmit(null);
+  }
+
+  private handleCommentary(event: CommentarySocketEvent): void {
+    if (
+      typeof event.seq !== 'number' ||
+      !Number.isInteger(event.seq) ||
+      typeof event.commentary !== 'string' ||
+      !event.commentary.trim()
+    ) {
+      return;
+    }
+    if (event.matchId !== this.matchId) return;
+    if (this.snapshot.commentary[event.seq]) return;
+    const commentary = { ...this.snapshot.commentary, [event.seq]: event.commentary.trim() };
+    this.snapshot = { ...this.snapshot, commentary };
+    this.scheduleBallEmit(null);
   }
 
   private scheduleReconnect(immediateDelay?: number): void {

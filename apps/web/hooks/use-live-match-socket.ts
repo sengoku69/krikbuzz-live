@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import type { BallEvent } from '@krikbuzz/shared';
+import type { BallEvent, ChatMessageView } from '@krikbuzz/shared';
 import {
   acquireMatchSocket,
   type LiveConnectionStatus,
@@ -23,6 +23,10 @@ export interface LiveMatchSocketState {
   reconnectAttempt: number;
   duplicateCount: number;
   gapRecoveries: number;
+  /** Approved chat messages received over the socket (deduplicated, bounded). */
+  chat: ChatMessageView[];
+  /** AI commentary received over the socket, keyed by ball sequence. */
+  commentary: Record<number, string>;
   /** Ask the socket to reconnect immediately (used on tab focus / online events). */
   reconnectNow: () => void;
 }
@@ -36,6 +40,8 @@ const INITIAL_SNAPSHOT: SocketSnapshot = {
   duplicateCount: 0,
   gapRecoveries: 0,
   highWater: 0,
+  chat: [],
+  commentary: {},
 };
 
 /**
@@ -88,6 +94,8 @@ export function useLiveMatchSocket(matchId: string, enabled = true): LiveMatchSo
     reconnectAttempt: snapshot.reconnectAttempt,
     duplicateCount: snapshot.duplicateCount,
     gapRecoveries: snapshot.gapRecoveries,
+    chat: snapshot.chat,
+    commentary: snapshot.commentary,
     reconnectNow,
   };
 }

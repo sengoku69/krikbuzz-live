@@ -63,6 +63,19 @@ enum ModerationStatus {
 enum CommentaryProvider {
   AI
   TEMPLATE
+  GEMINI
+  GROQ
+  OPENROUTER
+  BEDROCK
+  MOCK
+}
+
+/// Durable outbox state for AI commentary generation (one row per ball).
+enum CommentaryStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
 }
 
 enum InningsStatus {
@@ -81,6 +94,12 @@ enum MatchResult {
   TIE
 }
 
+enum PredictionStatus {
+  PENDING
+  SCORED
+  /// The innings ended before the target over started (no runs were scored).
+  VOID
+}
 
 // ── Identity ─────────────────────────────────────────────────────────────────
 
@@ -228,6 +247,7 @@ model Innings {
   nonStriker  Player? @relation("InningsNonStriker", fields: [nonStrikerId], references: [id], onDelete: SetNull)
   bowler      Player? @relation("InningsBowler", fields: [bowlerId], references: [id], onDelete: SetNull)
   balls       Ball[]
+  predictions Prediction[]
 
   @@unique([matchId, cycleNumber, inningsNumber])
   @@index([matchId, cycleNumber])
@@ -277,24 +297,36 @@ model Ball {
 model Prediction {
   id            String           @id @default(cuid())
   matchId       String
+  /// The specific innings (which identifies the match cycle + innings number).
+  inningsId     String?
   userId        String
-  /// Innings number the prediction applies to.
+  /// Innings number the prediction applies to (denormalised for display).
   inningsNumber Int
   overNumber    Int
   bucket        PredictionBucket
+  /// Actual runs scored in the target over (null while pending).
+  actualRuns    Int?
+  /// Bucket the actual over runs fell into (null while pending).
+  actualBucket  PredictionBucket?
   /// 0 while unresolved, 10 (exact bucket) or 3 (adjacent bucket) once scored.
   points        Int              @default(0)
+  status        PredictionStatus @default(PENDING)
   scoredAt      DateTime?
   submittedAt   DateTime         @default(now())
 
-  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match   Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  innings Innings? @relation(fields: [inningsId], references: [id], onDelete: Cascade)
 
-  /// One prediction per fan per over of an innings.
-  @@unique([matchId, userId, inningsNumber, overNumber])
-  @@index([matchId, inningsNumber, overNumber])
-  @@index([userId, points])
+  /// One prediction per fan per innings per over. The innings row identifies
+  /// the match, the cycle and the innings number, so the same user may predict
+  /// over 1 again in a later cycle.
+  @@unique([userId, inningsId, overNumber])
+  @@index([matchId, status])
+  @@index([matchId, inningsId, overNumber])
+  @@index([inningsId, overNumber, status])
   @@index([userId, submittedAt])
+  @@index([userId, status])
 }
 
 model ChatMessage {
@@ -309,22 +341,33 @@ model ChatMessage {
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([matchId, createdAt])
-  @@index([matchId, moderationStatus])
+  @@index([matchId, moderationStatus, createdAt])
   @@index([userId, createdAt])
 }
 
 model Commentary {
-  id           String             @id @default(cuid())
-  matchId      String
+  id               String             @id @default(cuid())
+  matchId          String
   /// Matches Ball.sequence for the same match.
-  ballSequence Int
-  text         String             @db.VarChar(500)
-  provider     CommentaryProvider @default(TEMPLATE)
-  createdAt    DateTime           @default(now())
+  ballSequence     Int
+  /// Generated commentary text (empty while pending).
+  text             String             @db.VarChar(500)
+  provider         CommentaryProvider @default(TEMPLATE)
+  /// Provider model identifier used for generation (null while pending).
+  model            String?            @db.VarChar(120)
+  generationStatus CommentaryStatus   @default(PENDING)
+  attempts         Int                @default(0)
+  nextRetryAt      DateTime?
+  lastAttemptAt    DateTime?
+  lastErrorCode    String?            @db.VarChar(80)
+  processedAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
 
   match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
   ball  Ball  @relation(fields: [matchId, ballSequence], references: [matchId, sequence], onDelete: Cascade)
 
   @@unique([matchId, ballSequence])
   @@index([matchId, createdAt])
+  @@index([generationStatus, nextRetryAt])
 }

@@ -5,48 +5,97 @@ import { requireAdmin } from '../../middleware/auth.js';
 import { getPrisma } from '../../lib/prisma.js';
 import { simulatorStateForMatch } from '../simulator/simulator.state.js';
 import { getRealtimeHub } from '../../websocket/realtime.registry.js';
+import { getAIProvider } from '../ai/ai.registry.js';
 
 export const adminRouter = Router();
 
 /**
  * GET /api/admin/overview — ADMIN only.
- * Returns real counts and live simulator/match state from the database.
+ * Returns real counts, live simulator/match state, realtime/Redis dependency
+ * health, commentary outbox health and AI provider status. Never fabricated.
  */
 adminRouter.get(
   '/overview',
   requireAdmin,
   asyncHandler(async (_req, res) => {
     const prisma = getPrisma();
-    const [users, fans, admins, matches, liveMatches, balls, predictions, chatMessages, demo] =
-      await Promise.all([
-        prisma.user.count(),
-        prisma.user.count({ where: { role: 'FAN' } }),
-        prisma.user.count({ where: { role: 'ADMIN' } }),
-        prisma.match.count(),
-        prisma.match.count({ where: { status: 'LIVE' } }),
-        prisma.ball.count(),
-        prisma.prediction.count(),
-        prisma.chatMessage.count(),
-        prisma.match.findUnique({
-          where: { id: DEMO_MATCH_ID },
-          select: {
-            id: true,
-            status: true,
-            cycleNumber: true,
-            currentInnings: true,
-            currentScore: true,
-            wickets: true,
-            legalBalls: true,
-            sequence: true,
-            lastBallAt: true,
-            result: true,
-          },
-        }),
-      ]);
+    const [
+      users,
+      fans,
+      admins,
+      matches,
+      liveMatches,
+      balls,
+      predictions,
+      chatMessages,
+      demo,
+      commentaryGroups,
+      oldestOpenCommentary,
+      latestFailedCommentary,
+      latestCompletedCommentary,
+    ] = await Promise.all([
+      prisma.user.count(),
+      prisma.user.count({ where: { role: 'FAN' } }),
+      prisma.user.count({ where: { role: 'ADMIN' } }),
+      prisma.match.count(),
+      prisma.match.count({ where: { status: 'LIVE' } }),
+      prisma.ball.count(),
+      prisma.prediction.count(),
+      prisma.chatMessage.count(),
+      prisma.match.findUnique({
+        where: { id: DEMO_MATCH_ID },
+        select: {
+          id: true,
+          status: true,
+          cycleNumber: true,
+          currentInnings: true,
+          currentScore: true,
+          wickets: true,
+          legalBalls: true,
+          sequence: true,
+          lastBallAt: true,
+          result: true,
+        },
+      }),
+      prisma.commentary.groupBy({
+        by: ['generationStatus'],
+        _count: { _all: true },
+      }),
+      prisma.commentary.findFirst({
+        where: { generationStatus: { in: ['PENDING', 'PROCESSING'] } },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          ballSequence: true,
+          generationStatus: true,
+          attempts: true,
+          createdAt: true,
+          lastErrorCode: true,
+        },
+      }),
+      prisma.commentary.findFirst({
+        where: { generationStatus: 'FAILED' },
+        orderBy: { updatedAt: 'desc' },
+        select: { ballSequence: true, attempts: true, lastErrorCode: true, updatedAt: true },
+      }),
+      prisma.commentary.findFirst({
+        where: { generationStatus: 'COMPLETED' },
+        orderBy: { processedAt: 'desc' },
+        select: { ballSequence: true, processedAt: true },
+      }),
+    ]);
+
+    const commentaryCounts = { pending: 0, processing: 0, completed: 0, failed: 0 };
+    for (const group of commentaryGroups) {
+      if (group.generationStatus === 'PENDING') commentaryCounts.pending = group._count._all;
+      if (group.generationStatus === 'PROCESSING') commentaryCounts.processing = group._count._all;
+      if (group.generationStatus === 'COMPLETED') commentaryCounts.completed = group._count._all;
+      if (group.generationStatus === 'FAILED') commentaryCounts.failed = group._count._all;
+    }
 
     const hub = getRealtimeHub();
     const hubStats = hub?.stats();
-    const redisReady = hub ? !hub.bus.isDegraded() : false;
+    const bus = hub?.bus ?? null;
+    const provider = getAIProvider();
 
     res.json({
       overview: {
@@ -57,8 +106,41 @@ adminRouter.get(
           connectedClients: hubStats?.connectedClients ?? 0,
           subscribedClients: hubStats?.subscribedClients ?? 0,
           websocketEnabled: Boolean(hub),
-          redisConnected: redisReady,
+          redisPublisherReady: bus ? bus.isPublisherReady() : false,
+          redisSubscriberReady: bus ? bus.isSubscriberReady() : false,
+          redisConnected: bus ? !bus.isDegraded() : false,
           degraded: hubStats?.degraded ?? true,
+        },
+        commentary: {
+          counts: commentaryCounts,
+          oldestOpen: oldestOpenCommentary
+            ? {
+                seq: oldestOpenCommentary.ballSequence,
+                status: oldestOpenCommentary.generationStatus,
+                attempts: oldestOpenCommentary.attempts,
+                createdAt: oldestOpenCommentary.createdAt.toISOString(),
+                lastErrorCode: oldestOpenCommentary.lastErrorCode,
+              }
+            : null,
+          lastFailure: latestFailedCommentary
+            ? {
+                seq: latestFailedCommentary.ballSequence,
+                attempts: latestFailedCommentary.attempts,
+                errorCode: latestFailedCommentary.lastErrorCode,
+                at: latestFailedCommentary.updatedAt.toISOString(),
+              }
+            : null,
+          lastCompleted: latestCompletedCommentary
+            ? {
+                seq: latestCompletedCommentary.ballSequence,
+                at: latestCompletedCommentary.processedAt?.toISOString() ?? null,
+              }
+            : null,
+        },
+        ai: {
+          configured: Boolean(provider),
+          provider: provider?.name ?? null,
+          model: provider?.model ?? null,
         },
         demoMatch: demo
           ? {

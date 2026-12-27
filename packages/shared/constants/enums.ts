@@ -50,6 +50,10 @@ export const DELIVERY_KINDS = ['NORMAL', 'WIDE', 'NO_BALL', 'BYE', 'LEG_BYE'] as
 export const deliveryKindSchema = z.enum(DELIVERY_KINDS);
 export type DeliveryKind = (typeof DELIVERY_KINDS)[number];
 
+export const PREDICTION_STATUSES = ['PENDING', 'SCORED', 'VOID'] as const;
+export const predictionStatusSchema = z.enum(PREDICTION_STATUSES);
+export type PredictionStatus = (typeof PREDICTION_STATUSES)[number];
+
 export const SIMULATE_ACTIONS = ['step', 'pause', 'resume', 'status'] as const;
 export const simulateActionSchema = z.enum(SIMULATE_ACTIONS);
 export type SimulateAction = (typeof SIMULATE_ACTIONS)[number];

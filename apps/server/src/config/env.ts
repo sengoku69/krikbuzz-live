@@ -36,7 +36,18 @@ const envSchema = z.object({
 
   AI_PROVIDER: z.string().optional().default(''),
   AI_API_KEY: z.string().optional().default(''),
+  AI_API_KEY_SECRET: z.string().optional().default(''),
   AI_MODEL: z.string().optional().default(''),
+  AI_BASE_URL: z.string().optional().default(''),
+  AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(8000),
+  AI_MAX_RETRIES: z.coerce.number().int().min(1).max(5).default(2),
+  AI_REGION: z.string().optional().default(''),
+  AWS_ACCESS_KEY_ID: z.string().optional().default(''),
+  AWS_SECRET_ACCESS_KEY: z.string().optional().default(''),
+  AWS_SESSION_TOKEN: z.string().optional().default(''),
+  AWS_REGION: z.string().optional().default(''),
+  COMMENTARY_WORKER_INTERVAL_MS: z.coerce.number().int().min(100).default(700),
+  COMMENTARY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(4),
 
   SIMULATION_INTERVAL_MS: z.coerce.number().int().min(500).default(3000),
   SIMULATOR_LOCK_KEY: z.coerce.number().int().min(1).max(2_147_483_647).default(727001),
@@ -51,6 +62,8 @@ const envSchema = z.object({
   REALTIME_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(250).default(5000),
   /** WebSocket heartbeat interval (ms). */
   WS_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1000).default(30000),
+  /** Interval for reconciling pending predictions on completed overs (ms). */
+  PREDICTION_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(1000).default(15000),
 });
 
 export type Env = z.infer<typeof envSchema>;

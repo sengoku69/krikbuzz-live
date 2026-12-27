@@ -47,6 +47,14 @@
     "doctor": "node scripts/doctor.mjs",
     "db:check": "prisma migrate status"
   },
+  "overrides": {
+    "prisma": {
+      "mysql2": "3.27.0"
+    },
+    "@prisma/config": {
+      "effect": "3.22.6"
+    }
+  },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "22.20.8",

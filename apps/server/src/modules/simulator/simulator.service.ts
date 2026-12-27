@@ -6,7 +6,7 @@ import { createModuleLogger } from '../../config/logger.js';
 import { BadRequestError, NotFoundError } from '../../utils/errors.js';
 import { ensureDemoData } from './demo-data.js';
 import { generateDelivery, mulberry32, randomSeed } from './generator.js';
-import { processDelivery } from './delivery.service.js';
+import { processDelivery, startMatchIfNeeded } from './delivery.service.js';
 import {
   getSimulatorRuntime,
   resetSimulatorRuntime,
@@ -85,6 +85,9 @@ export class SimulatorService {
 
     try {
       await ensureDemoData(this.prisma);
+      // Create the first cycle/innings before the first delivery so fans can
+      // predict over 1 in the pre-first-ball window.
+      await startMatchIfNeeded(this.prisma, DEMO_MATCH_ID, this.now());
     } catch (err) {
       log.error({ err: (err as Error).message }, 'Failed to prepare demo match data');
     }

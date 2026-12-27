@@ -32,7 +32,28 @@ interface AdminOverview {
     users: { total: number; fans: number; admins: number };
     matches: { total: number; live: number };
     events: { balls: number; predictions: number; chatMessages: number };
-    realtime: { connectedClients: number; websocketEnabled: boolean };
+    realtime: {
+      connectedClients: number;
+      subscribedClients: number;
+      websocketEnabled: boolean;
+      redisPublisherReady: boolean;
+      redisSubscriberReady: boolean;
+      redisConnected: boolean;
+      degraded: boolean;
+    };
+    commentary: {
+      counts: { pending: number; processing: number; completed: number; failed: number };
+      oldestOpen: {
+        seq: number;
+        status: string;
+        attempts: number;
+        createdAt: string;
+        lastErrorCode: string | null;
+      } | null;
+      lastFailure: { seq: number; attempts: number; errorCode: string | null; at: string } | null;
+      lastCompleted: { seq: number; at: string | null } | null;
+    };
+    ai: { configured: boolean; provider: string | null; model: string | null };
     demoMatch: {
       id: string;
       status: string;
@@ -190,7 +211,9 @@ export function AdminView() {
             icon: Wifi,
             label: 'Realtime clients',
             value: o.realtime.connectedClients,
-            sub: o.realtime.websocketEnabled ? 'WebSocket online' : 'WebSocket launches in Phase 3',
+            sub: o.realtime.websocketEnabled
+              ? `${o.realtime.subscribedClients} subscribed · ${o.realtime.redisConnected ? 'Redis Pub/Sub online' : 'Redis degraded'}`
+              : 'WebSocket offline',
           },
         ].map((stat) => (
           <Card key={stat.label}>
@@ -372,61 +395,172 @@ export function AdminView() {
           </CardContent>
         </Card>
 
-        {/* System health */}
+        {/* System health — every value is derived from live backend state */}
         <Card>
           <CardHeader className="flex-row items-center justify-between gap-2">
             <div>
               <CardTitle className="text-sm">System health</CardTitle>
-              <CardDescription>API and database status.</CardDescription>
+              <CardDescription>Live dependency status reported by the API.</CardDescription>
             </div>
-            <Badge variant="success">Online</Badge>
+            {o.realtime.degraded ? (
+              <Badge variant="warning">Degraded</Badge>
+            ) : (
+              <Badge variant="success">Operational</Badge>
+            )}
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
-            <div className="flex items-center justify-between rounded-[10px] border border-border bg-surface-secondary/60 px-4 py-3">
-              <span className="text-muted">API health</span>
-              <span className="font-medium text-success">Healthy</span>
+            {[
+              { label: 'API', value: 'Responding', ok: true },
+              { label: 'Database', value: 'Connected (overview served from PostgreSQL)', ok: true },
+              {
+                label: 'Simulator worker',
+                value: sim?.running ? (sim.paused ? 'Paused' : 'Running') : 'Not running here',
+                ok: Boolean(sim?.running),
+              },
+              {
+                label: 'Redis publisher',
+                value: !o.realtime.websocketEnabled
+                  ? 'Realtime disabled'
+                  : o.realtime.redisPublisherReady
+                    ? 'Connected'
+                    : 'Degraded',
+                ok: o.realtime.redisPublisherReady,
+              },
+              {
+                label: 'Redis subscriber',
+                value: !o.realtime.websocketEnabled
+                  ? 'Realtime disabled'
+                  : o.realtime.redisSubscriberReady
+                    ? 'Connected'
+                    : 'Degraded',
+                ok: o.realtime.redisSubscriberReady,
+              },
+              {
+                label: 'WebSocket server',
+                value: o.realtime.websocketEnabled
+                  ? `${o.realtime.connectedClients} connected · ${o.realtime.subscribedClients} subscribed`
+                  : 'Offline',
+                ok: o.realtime.websocketEnabled,
+              },
+              {
+                label: 'AI provider',
+                value: o.ai.configured
+                  ? `${o.ai.provider} · ${o.ai.model}`
+                  : 'Not configured — AI features disabled',
+                ok: o.ai.configured,
+              },
+              {
+                label: 'Chat moderation',
+                value: o.ai.configured
+                  ? 'Fail-closed (provider checked per message)'
+                  : 'Fail-closed — posts rejected with 503',
+                ok: o.ai.configured,
+              },
+            ].map((row) => (
+              <div
+                key={row.label}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-secondary/60 px-4 py-2.5"
+              >
+                <span className="text-muted">{row.label}</span>
+                <span
+                  className={`text-right font-medium ${row.ok ? 'text-success' : 'text-warning'}`}
+                >
+                  {row.value}
+                </span>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+
+        {/* Commentary outbox health */}
+        <Card>
+          <CardHeader className="flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm">Commentary job health</CardTitle>
+              <CardDescription>Durable outbox for one commentary record per ball.</CardDescription>
             </div>
-            <div className="flex items-center justify-between rounded-[10px] border border-border bg-surface-secondary/60 px-4 py-3">
-              <span className="text-muted">Database</span>
-              <span className="font-medium text-success">Connected</span>
+            {o.commentary.counts.failed > 0 ? (
+              <Badge variant="warning">Failures</Badge>
+            ) : o.commentary.counts.pending + o.commentary.counts.processing > 0 ? (
+              <Badge variant="info">Processing</Badge>
+            ) : (
+              <Badge variant="success">Caught up</Badge>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {[
+                { label: 'Pending', value: o.commentary.counts.pending },
+                { label: 'Processing', value: o.commentary.counts.processing },
+                { label: 'Completed', value: o.commentary.counts.completed },
+                { label: 'Failed', value: o.commentary.counts.failed },
+              ].map((cell) => (
+                <div
+                  key={cell.label}
+                  className="rounded-[10px] border border-border bg-surface-secondary/60 px-3 py-2"
+                >
+                  <p className="text-[10px] tracking-wider text-muted uppercase">{cell.label}</p>
+                  <p className="tabular mt-0.5 font-mono text-lg font-bold text-foreground">
+                    {cell.value}
+                  </p>
+                </div>
+              ))}
             </div>
-            <div className="flex items-center justify-between rounded-[10px] border border-border bg-surface-secondary/60 px-4 py-3">
-              <span className="text-muted">Simulator worker lock</span>
-              <span className="font-medium text-success">PostgreSQL advisory lock</span>
-            </div>
-            <div className="flex items-center justify-between rounded-[10px] border border-border bg-surface-secondary/60 px-4 py-3">
-              <span className="text-muted">Redis Pub/Sub</span>
-              <span className="font-medium text-warning">Phase 3</span>
+            <div className="space-y-2 text-xs text-muted">
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-secondary/60 px-3 py-2">
+                <span>Last completed</span>
+                <span className="tabular font-mono font-semibold text-foreground">
+                  {o.commentary.lastCompleted
+                    ? `#${o.commentary.lastCompleted.seq}${o.commentary.lastCompleted.at ? ` · ${formatDateTime(o.commentary.lastCompleted.at)}` : ''}`
+                    : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-secondary/60 px-3 py-2">
+                <span>Oldest open job</span>
+                <span className="tabular font-mono font-semibold text-foreground">
+                  {o.commentary.oldestOpen
+                    ? `#${o.commentary.oldestOpen.seq} · ${o.commentary.oldestOpen.status} · attempt ${o.commentary.oldestOpen.attempts}`
+                    : 'None'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-border bg-surface-secondary/60 px-3 py-2">
+                <span>Last failure</span>
+                <span className="tabular font-mono font-semibold text-foreground">
+                  {o.commentary.lastFailure
+                    ? `#${o.commentary.lastFailure.seq} · ${o.commentary.lastFailure.errorCode ?? 'ERROR'} · ${o.commentary.lastFailure.attempts} attempts`
+                    : 'None'}
+                </span>
+              </div>
             </div>
           </CardContent>
         </Card>
 
-        {/* User management + realtime */}
+        {/* Users & realtime */}
         <Card>
           <CardHeader className="flex-row items-center justify-between gap-2">
             <div>
               <CardTitle className="text-sm">Users & realtime connections</CardTitle>
               <CardDescription>Account and connection overview.</CardDescription>
             </div>
-            <Badge variant="info">Phase 3–5</Badge>
+            <Badge variant={o.realtime.degraded ? 'warning' : 'info'}>
+              {o.realtime.degraded ? 'Realtime degraded' : 'Realtime healthy'}
+            </Badge>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="flex items-center justify-between rounded-[10px] border border-border bg-surface-secondary/60 px-4 py-3 text-sm">
-              <span className="text-muted">Fans</span>
-              <span className="tabular font-mono font-semibold text-foreground">
-                {o.users.fans}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-[10px] border border-border bg-surface-secondary/60 px-4 py-3 text-sm">
-              <span className="text-muted">Administrators</span>
-              <span className="tabular font-mono font-semibold text-foreground">
-                {o.users.admins}
-              </span>
-            </div>
-            <p className="text-xs leading-relaxed text-muted">
-              User management and per-connection realtime diagnostics will be added alongside the
-              WebSocket server in Phase 3.
-            </p>
+            {[
+              { label: 'Fans', value: o.users.fans },
+              { label: 'Administrators', value: o.users.admins },
+              { label: 'WebSocket clients connected', value: o.realtime.connectedClients },
+              { label: 'Clients subscribed to matches', value: o.realtime.subscribedClients },
+            ].map((row) => (
+              <div
+                key={row.label}
+                className="flex items-center justify-between rounded-[10px] border border-border bg-surface-secondary/60 px-4 py-3 text-sm"
+              >
+                <span className="text-muted">{row.label}</span>
+                <span className="tabular font-mono font-semibold text-foreground">{row.value}</span>
+              </div>
+            ))}
           </CardContent>
         </Card>
       </div>

@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { AppError } from '../utils/errors.js';
+import { AppError, RateLimitedError } from '../utils/errors.js';
 import { getLogger } from '../config/logger.js';
 
 /** Global error handler — must be registered last. */
@@ -7,11 +7,15 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   if (res.headersSent) return;
 
   if (err instanceof AppError) {
+    if (err instanceof RateLimitedError) {
+      res.set('Retry-After', String(err.retryAfterSeconds));
+    }
     res.status(err.status).json({
       error: {
         code: err.code,
         message: err.message,
         ...(err.details ? { details: err.details } : {}),
+        ...(err instanceof RateLimitedError ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
       },
     });
     return;

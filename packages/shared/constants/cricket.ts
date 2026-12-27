@@ -10,9 +10,13 @@ export const MAX_OVERS_PER_INNINGS = 20;
 /** Maximum legal deliveries in an innings. */
 export const MAX_LEGAL_BALLS_PER_INNINGS = BALLS_PER_OVER * MAX_OVERS_PER_INNINGS;
 
-/** Fan chat rate limit: N messages per window. */
+/** Fan chat rate limit: N messages per window (per user, Redis-distributed). */
 export const CHAT_RATE_LIMIT_MAX_MESSAGES = 5;
 export const CHAT_RATE_LIMIT_WINDOW_SECONDS = 10;
+
+/** Ask the Match rate limit: N questions per window (per user, Redis-distributed). */
+export const ASK_RATE_LIMIT_MAX_QUESTIONS = 10;
+export const ASK_RATE_LIMIT_WINDOW_SECONDS = 60;
 
 /** Maximum characters accepted in a chat message. */
 export const CHAT_MESSAGE_MAX_LENGTH = 500;

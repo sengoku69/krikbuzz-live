@@ -163,17 +163,10 @@ describe('role enforcement', () => {
     expect(adminRes.body.error.code).toBe('VALIDATION_ERROR');
   });
 
-  it('future prediction endpoint requires auth and reports 501 to a FAN', async () => {
-    const token = await createUserWithToken('FAN', 'fan@example.com');
+  it('prediction endpoint requires authentication (401 for anonymous fan submissions)', async () => {
     const anon = await request(app)
       .post('/api/matches/demo/predictions')
-      .send({ overNumber: 1, bucket: 'ZERO_TO_FIVE' });
+      .send({ innings: 1, over: 1, bucket: '0-5' });
     expect(anon.status).toBe(401);
-
-    const res = await request(app)
-      .post('/api/matches/demo/predictions')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ overNumber: 1, bucket: 'ZERO_TO_FIVE' });
-    expect(res.status).toBe(501);
   });
 });
