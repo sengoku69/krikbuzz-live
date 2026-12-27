@@ -169,8 +169,10 @@ jobs:
 
       - name: Start web (production build)
         run: |
-          (cd apps/web && ../../node_modules/.bin/next start --port 3000 > /tmp/web.log 2>&1 &)
+          cd apps/web
+          ../../node_modules/.bin/next start --port 3000 > /tmp/web.log 2>&1 &
           echo $! > /tmp/web.pid
+          cd ../..
 
       - name: Wait for API and web
         run: |

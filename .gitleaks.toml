@@ -1,0 +1,27 @@
+# Gitleaks configuration for Krikbuzz Live.
+#
+# The only allowlisted values are deterministic, non-secret placeholders used by
+# the automated test suite and the CI workflow. Real credentials (AI keys, VAPID
+# private keys, JWT secrets, database/Redis URLs) are never committed — `.env`
+# is gitignored and `.env.example` contains placeholders only.
+
+title = "Krikbuzz Live"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "krikbuzz-test-fixture-jwt-secret"
+description = "Deterministic JWT secret placeholder used by tests and CI"
+regex = '''(test|ci)-secret-that-is-at-least-32-characters-long'''
+path = '''^(tests/|\.github/workflows/)'''
+
+[[allowlists]]
+description = "Placeholder values in the example environment file"
+paths = ['''^\.env\.example$''']
+
+[[allowlists]]
+description = "Test and CI placeholder JWT secrets"
+regexTarget = "match"
+regexes = ['''(test|ci)-secret-that-is-at-least-32-characters-long''']
+paths = ['''^(tests/|\.github/workflows/)''']
